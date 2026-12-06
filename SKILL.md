@@ -467,6 +467,19 @@ metadata:
 | `scripts/input_freeze.py` | **输入快照冻结**：`freeze` 记下每镜引用的资产 sha256，`check` 在提交前比对——资产被改动/缺失/新增都会报出并退出非零，防「生成过程中资产被换掉导致产物与账本对不上」 |
 | `scripts/archive_history.py` | **文档归档**：修订前把旧版复制进 `02_项目文档/history/`，每类型上限 10 条、内容与上一版相同则跳过；超额淘汰移到 `_pruned/` 不删除。补上「旧版移 history」一直是纸面规定的问题 |
 
+## 工作流副本
+
+`workflows/` 放四个 ComfyUI 工作流的只读副本 + 出处与模型依赖说明，供换机器核对与排障：
+
+| 文件 | 用在哪 |
+|---|---|
+| `R2-H3-文武双全v2.json` | 短剧 / 短视频 09 出片段（MiniMax H3 参考图生视频，101 节点） |
+| `Krea2-双采极清生图流-高级采样器版.json` | 首帧生成（Krea2 双采文生图，30 节点） |
+| `Remake_本地一采.json` | 复刻第 3 步一采（六段式提示词 + 6 图槽 + 17 帧续跑） |
+| `本地二采.json` | 复刻第 6 步二采（精修，保持一采画幅与 24fps） |
+
+**这四个不是执行器**：短剧/短视频的执行在本仓脚本，复刻的执行在外部技能。工作流是 UI 格式，直接 POST 给 `/prompt` 会被拒，需先用 `ui_workflow.load_api()` 转 API 格式。详见 `workflows/README.md` 的出处、模型清单与自定义节点依赖。
+
 ## 更新记录
 
 **当前版本 4.0.0**（版本号权威=front-matter 的 `metadata.version`）。完整版本史见 [`docs/CHANGELOG-skill.md`](docs/CHANGELOG-skill.md)。

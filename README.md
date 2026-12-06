@@ -144,6 +144,7 @@ SKILL.md             技能本体（十段路由 + 三形态 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）
 scripts/             39 个脚本，全部带 --selftest
 tools/               20 个生产线工具（rv_* 反推 / biz_* 工艺线），非技能本体
+workflows/           4 个 ComfyUI 工作流副本 + 出处与模型依赖（只读，非执行器）
 examples/            demo-v3（七目录布局示例）
 ```
 
