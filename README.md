@@ -11,37 +11,36 @@
 
 ---
 
-## 为什么用它
-
-AI 短剧的难点不在单个镜头，在两处：
-
-**镜头之间** 角色换脸、画风漂移、转场跳帧、参考图过审。返工成本远高于前期把分镜做扎实。
-
-**阶段之间** 手上已有终稿却被要求先写概念；只想改第 8 场，却不知道哪些镜头要重出、积分花了多少。
-
-对应五个设计：
-
-| 做法 | 解决什么 |
-|---|---|
-| 分镜先行 | 镜号、时长、转场、声音一次规划，再进生成 |
-| 素材锚定 | 角色/场景各一套参考图，镜头一律 `@素材名` 引用，不靠文字描述 |
-| 关键帧前置 | 构图在静态图上解决，把昂贵视频生成压到最少 |
-| 入口弹性 | 十段各有最小输入，缺什么只问什么 |
-| 结果可机检 | 结构、引用、血缘、接缝、成本、改稿影响面都有脚本量化 |
-
 ## 三种形态
 
-| 形态 | `form` | 骨架 | 阶段视图 | 执行器 |
-|---|---|---|---|---|
-| 短剧（默认） | `drama` | 11 目录 + `第N集/`，逐集解锁 | 十段路由 | 本仓脚本 |
-| 短视频 | `short` | **独立 6 目录**（`01_资产/02_项目/03_脚本/04_分镜/05_发布/06_云端AI key/`），单条 ≤60s | 十段路由，09 段含双轨审核 | 本仓脚本 |
-| 视频复刻 | `replica` | `00_输入/01_切片/…/06_二采/` | **七步流程** | 外部技能，本仓只识别 |
+说需求就行，不用手动选形态——脚本靠顶层目录名自己认，三套骨架零重名。
 
-短剧的 `11_云端AI key/` 与短视频的 `06_云端AI key/` 各建四个空文件（`api_key_RH 国内站.txt` / `api_key_RH 国外站 .txt` / `api_key_chenyu.txt` / `api_key_zzai.txt`），与复刻形态 `08_云端AI key/` 同名；已存在不覆盖，Key 值不写入任何入库文件。
+| 形态 | 骨架 | 说哪些话会触发 |
+|---|---|---|
+| **短剧**（默认） | 11 目录 + `第N集/`，逐集解锁 | 「做一部多集短剧，角色要跨集延续」<br>「这本小说改成 24 集」<br>「回到第 3 集第 8 场改，别重做下游」 |
+| **短视频** | 独立 6 目录，单条 ≤60s | 「就做一条 60 秒以内的短视频」<br>「写一条带钩子的竖屏短片脚本」<br>「短视频拍完还要准备什么才能发」 |
+| **视频复刻** | 九目录（`00_输入` … `08_云端AI key`） | 「把这条视频里的人换成我的人物，运镜保留」<br>「照这条片子复刻一版」 |
 
-短剧与短视频目录名**零重名**，脚本凭目录名即可判形态；旧短视频项目跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架（移动非删除、逐条哈希对账）。
+### 骨架对照
 
-复刻形态不重复实现执行逻辑：切镜归 `shot-cut-calibrator`、一采/二采归 `viggle-first-pass-automation`、提示词归 `viggle-remake-prompt`。本仓提供 `studio.py status` 的七步进度识别。
+```
+短剧（11 目录）                          短视频（6 目录）
+01_原始素材投放区/  02_项目文档/          01_资产/
+03_故事/第N集/      04_剧本/第N集/        02_项目/
+05_资产/            06_表演/第N集/        03_脚本/          ← 脚本.md 含分镜表
+07_分镜/第N集/{视频段,成片,审核,废弃}/     04_分镜/{视频段,成片,审核,废弃}/
+08_提示词/第N集/    09_场景板/            05_发布/
+10_发布/            11_云端AI key/        06_云端AI key/
+
+视频复刻（九目录，外部技能建立）
+00_输入/ 01_切片/ 02_提示词/ 03_一采/ 04_审核/ 05_任务记录/ 06_二采/ 07_人物替换/ 08_云端AI key/
+```
+
+形态判别顺序：`00_输入`+`project.json` → 复刻；`03_脚本`+`04_分镜` → 短视频；`03_故事` 或 `04_剧本` → 短剧。
+
+短视频扩成系列要新建短剧项目搬内容，不能原地升级——这是完全隔离的代价。旧短视频项目跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架（移动非删除、逐条哈希对账、幂等、冲突停手）。
+
+Key 文件：短剧 `11_云端AI key/` 与短视频 `06_云端AI key/` 各建四个空文件，与复刻的 `08_云端AI key/` 同名。已存在不覆盖，`api_key_*.txt` 已进 `.gitignore`，Key 值不写入任何入库文件。
 
 ## 十段路由
 
@@ -58,7 +57,9 @@ AI 短剧的难点不在单个镜头，在两处：
 | 09 | 出片与台账 | `07_分镜/*/视频段/` | `ledger_check.py` 通过 + 双轨审核就绪 |
 | 10 | 后期与发布 | `10_发布/` 成片 + 发布包 | `qa_batch.py` 通过，真看过 |
 
-04 分场、05 剧本、07 表演、08 分镜、09 出片按集分摊；其余全剧一份。
+04 分场、05 剧本、07 表演、08 分镜、09 出片按集分摊；其余全剧一份。短视频形态没有独立的故事/表演/提示词层——概念与角色写进 `02_项目/`，表演并进 `03_脚本/`，提示词直接写在脚本的分镜表里。
+
+**双轨审核**（09 段）：只看整片会漏单镜局部崩坏，只看逐段会漏段间接缝。`dual_review.py` 出静态页把两轨并到一起——轨一整片（段间接缝/节奏/色温/人物大小/音轨连续/总时长）+ 轨二逐段（崩脸/动作/道具手部/口型）。两轨都有片才算就绪。
 
 ### 四种入口
 
@@ -69,19 +70,37 @@ AI 短剧的难点不在单个镜头，在两处：
 | 接力 | 「以我上传的剧本为准」 | 登记权威输入，从资料能支持处进入 |
 | 修订 | 「回到第 8 场改，别重做下游」 | 旧版进 `history/`，只标下游过期 |
 
+## 复刻七步
+
+复刻不在本仓执行：切镜归 `shot-cut-calibrator`、一采/二采归 `viggle-first-pass-automation`、提示词归 `viggle-remake-prompt`。本仓只提供 `studio.py status` 的七步进度识别。
+
+| 步 | 做什么 | 命令 |
+|---|---|---|
+| 1 | 切镜 | `shot_cut.py analyze --video <源片> --out <项目>/01_切片` |
+| 2a | 角色映射（**必须问用户**「哪张图换画面里谁」） | `swap_project.py mapping ... --user-confirmation "<用户原话>"` |
+| 2b | 六段式英文提示词 | `swap_project.py prompt --clip N --file <稿> --references 1` |
+| 3 | 一采 | `swap_project.py run --project <目录>` |
+| 4 | 一采接缝 | `swap_project.py stage1-assemble --project <目录> --apply` |
+| 5 | 双轨审核（整片 + 逐片） | 看 `04_审核/双轨审核.html`，再 `swap_project.py review --decision approve` |
+| 6 | 二采 | `swap_project.py stage2-local --project <目录> --apply` |
+| 7 | 二采接缝 | `swap_project.py stage2-local --project <目录> --assemble-only` |
+
+**第 2a 步与第 5 步的确认不能代劳**：映射确认与审核结论必须来自用户。
+
 ## 常用命令
 
 ```bash
-python scripts/studio.py init <目录> --episodes 24         # 建项目（七目录 + 发布 + 云端 Key + 控制文件）
-python scripts/studio.py status <目录>                     # 扫盘出进度、焦点段、改稿提示
-python scripts/studio.py check  <目录>                     # 跑全部门禁
-python scripts/dual_review.py  <分镜目录>                  # 出双轨审核页（整片 + 逐段）；多集加 --all
-python scripts/ledger_check.py  <目录>                     # 账本机检（段门禁/版本链/首帧）
-python scripts/impact_graph.py  query <目录> --asset @顾寒   # 改这个角色要重出哪些段
-python scripts/concat_clips.py  <视频段目录> --apply        # 拼接（只拼已审核采用的段）
+python scripts/studio.py init <目录> --episodes 24                    # 建短剧项目
+python scripts/studio.py init <目录> --form short --target 60         # 建短视频项目
+python scripts/studio.py status <目录>                                # 扫盘出进度、焦点段、改稿提示
+python scripts/studio.py check  <目录>                                # 跑全部门禁
+python scripts/dual_review.py  <分镜目录>                             # 双轨审核页；多集加 --all
+python scripts/ledger_check.py <分镜目录>                             # 账本机检（段门禁/版本链/首帧）
+python scripts/concat_clips.py <视频段目录> --apply                   # 拼接（只拼已审核采用的段）
+python scripts/impact_graph.py query <目录> --asset @顾寒              # 改这个角色要重出哪些段
 ```
 
-完整命令见各脚本头部 docstring，全部支持 `--selftest`。
+完整命令见各脚本头部 docstring，全部支持 `--selftest`。所有 `--json` 输出强制 UTF-8，Windows 下可直接管道解析。
 
 ## 安装
 
@@ -93,7 +112,7 @@ git clone https://github.com/ADC1920/AI-Short-Drama-Studio.git ~/.agents/skills/
 
 Windows PowerShell 用 `$env:USERPROFILE\.agents\skills\ai-short-drama-studio`。也可克隆到任意位置再复制进技能扫描目录（`~/.agents/skills/`、`~/.claude/skills/`）。技能本体无运行时依赖；脚本按需另装（见「依赖」）。
 
-装好后对助手说「从零开始做一部短剧」或「只做这三条的分镜」即可。
+装好后说「从零开始做一部短剧」或「只做这三条的分镜」即可。
 
 ---
 
@@ -121,11 +140,11 @@ python tools/rv_compile.py <产物目录> --check
 ## 仓库结构
 
 ```
-SKILL.md             技能本体（十段路由 + 触发示例）
+SKILL.md             技能本体（十段路由 + 三形态 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）
 scripts/             39 个脚本，全部带 --selftest
 tools/               20 个生产线工具（rv_* 反推 / biz_* 工艺线），非技能本体
-examples/            示例项目
+examples/            demo-v3（七目录布局示例）
 ```
 
 `scripts/` 与 `tools/` 是两套东西：前者随技能发布、覆盖十段；后者是真实产线沉淀，独立调用。同名脚本实现不同（如 `check_script.py` 查剧本、`biz_check_script.py` 查分镜脚本句法），`biz_` 前缀即此意。
