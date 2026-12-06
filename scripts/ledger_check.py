@@ -69,19 +69,30 @@ def rel(p: Path, base: Path):
 
 
 def resolve_path(ledger_parent: Path, ref: str):
-    """账本里的路径可能相对项目根，也可能相对分镜目录。依次试，返回首个存在的。
+    """账本里的路径可能是三种基准，依次试，返回首个存在的。
 
-    基准顺序：项目根（账本在 07_分镜/ 下，根是它父目录的父目录）→ 分镜目录。
-    两者都不存在时返回最后一个候选，供报错使用。
+    基准顺序：
+      ① 分镜目录（ledger_parent）——短视频形态 04_分镜/ 的「视频段/x.mp4」
+      ② 项目根（ledger_parent.parent）——短剧 07_分镜/第1集 的上级
+      ③ 向上逐级（最多 3 层，支持 ../../01_资产/x.png 这类写法）
+    都不存在时返回最后一个候选，供报错使用。
+
+    2026-12-06 修：原实现只试 ①②，且顺序是「项目根优先」——短视频的
+    `../../01_资产/小满.png` 与「相对 04_分镜」的写法都会解析失败，L7 假阳。
     """
     p = Path(ref)
     if p.is_absolute():
         return p
-    cands = [ledger_parent.parent / ref, ledger_parent / ref]
+    cands = [ledger_parent / ref, ledger_parent.parent / ref]
+    # 向上逐级：短视频 04_分镜 → 项目根只差一层，但用户可能写 ../.. 或更多
+    cur = ledger_parent
+    for _ in range(3):
+        cur = cur.parent
+        cands.append(cur / ref)
     for c in cands:
         if c.is_file():
             return c
-    return cands[-1]
+    return cands[1]  # 报错时指向「相对项目根」，那是最常见的预期
 
 
 def check_ledger(path: Path):
@@ -210,7 +221,11 @@ def check_ledger(path: Path):
                 vp = v.get("path")
                 if not vp:
                     continue
-                in_active = "/视频段/" in vp.replace("\\", "/")
+                # 判定「在 视频段/ 下」要同时认相对与绝对写法：
+                #   相对：视频段/段01_v001.mp4   （开头没有斜杠，旧写法 "/视频段/" 匹配不到）
+                #   绝对：07_分镜/第1集/视频段/段01_v001.mp4
+                norm = vp.replace("\\", "/")
+                in_active = norm.startswith("视频段/") or "/视频段/" in norm
                 archived = bool(v.get("archived"))
                 if archived and in_active:
                     errors.append(f"L8 {tag} 标了 archived 但仍在 视频段/：{vp}")
@@ -394,4 +409,5 @@ def selftest():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

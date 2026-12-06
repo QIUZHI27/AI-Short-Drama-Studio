@@ -25,14 +25,14 @@ NOARG_MUST_BE_2 = [
     "short_plan", "studio",
 ]
 
-DEMO = "examples/demo-multi-ep"
+DEMO = "examples/demo-v3"
 
 # I2：这些调用在 exit 0/1 时必须输出可解析 JSON
 JSON_CALLS = [
     ("studio status", ["studio.py", "status", DEMO, "--json"]),
     ("studio check", ["studio.py", "check", DEMO, "--json"]),
     ("validate_storyboard",
-     ["validate_storyboard.py", f"{DEMO}/第1集/分镜/sb.json", "--json", "--no-log"]),
+     ["validate_storyboard.py", f"{DEMO}/07_分镜/第1集/sb.json", "--json", "--no-log"]),
     ("check_refs", ["check_refs.py", DEMO, "--json"]),
     ("check_script", ["check_script.py", DEMO, "--json"]),
     ("estimate_cost", ["estimate_cost.py", DEMO, "--json"]),
@@ -164,4 +164,5 @@ def selftest():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

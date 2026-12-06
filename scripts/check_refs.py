@@ -30,8 +30,13 @@ import tempfile
 from pathlib import Path
 
 TEXT_EXTS = {".md", ".txt", ".json"}
+# 不是创作文本的机器文件：账本/清单/派生索引（2026-12-06）
+# 账本里的 `S-01@skatepark-day` 是场景 state 分隔符，不是素材引用，扫进来会误报断链
+NON_TEXT_NAMES = {"_ledger.json", "_manifest.json", "_impact.json", "_inputs.json"}
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-REF_RE = re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
+REF_RE = re.compile(r"(?<![A-Za-z0-9_\-])@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
+# 场景 state 写法 S-01@day-crowd 里的 @ 是分隔符，不是素材引用（2026-12-06）
+# 用负向后顾排除「字母数字-」紧贴 @ 的情形（S-01 / S-01-season@x 都不会被当作引用）
 # 通用占位/平台语法，不是素材引用
 IGNORE_NAMES = {"角色名", "场景名", "素材名", "对应素材", "角色", "场景", "道具"}
 IGNORE_RE = re.compile(r"^(图片|视频|音频)\d*$")
@@ -49,13 +54,21 @@ def is_ignored(name):
 
 
 def collect_assets(assets_dir):
-    """素材名 -> 文件路径（stem 即素材注册名）。"""
+    """素材名 -> 文件路径（stem 即素材注册名）。
+
+    递归扫子目录（2026-12-06 修）：资产库按 角色/场景/道具/首帧/参考 分类后，
+    只扫一层会把分类目录里的图全漏掉，导致所有引用误判为断链。
+    stem 冲突时先到先得——根级文件优先于子目录同名文件。
+    """
     d = Path(assets_dir)
     if not d.is_dir():
         return None
     out = {}
     for f in sorted(d.iterdir()):
         if f.is_file() and f.suffix.lower() in ASSET_EXTS:
+            out.setdefault(f.stem, f)
+    for f in sorted(d.rglob("*")):
+        if f.is_file() and f.suffix.lower() in ASSET_EXTS and f.parent != d:
             out.setdefault(f.stem, f)
     return out
 
@@ -64,6 +77,9 @@ def collect_refs(texts):
     """扫描文本文件，返回 (refs, line_texts, contents)。
 
     refs: 引用名 -> {文件: [行号,...]}；line_texts: {(文件, 行号): 行文本}；contents: {文件: 全文}。
+
+    排除资产目录自身的说明文档（2026-12-06 修）：`05_资产/说明.md` 里为了举例
+    会写「文件名 = @引用名」这类句子，被当真实引用扫进来会误报断链。
     """
     refs = {}
     line_texts = {}
@@ -72,7 +88,21 @@ def collect_refs(texts):
     for t in texts:
         p = Path(t)
         if p.is_dir():
-            files += [c for c in sorted(p.rglob("*")) if c.is_file() and c.suffix.lower() in TEXT_EXTS]
+            for c in sorted(p.rglob("*")):
+                if not c.is_file() or c.suffix.lower() not in TEXT_EXTS:
+                    continue
+                # 账本/清单/派生索引不是创作文本
+                if c.name in NON_TEXT_NAMES:
+                    continue
+                # 资产目录下的 .md 是资产说明，不是创作文本
+                # 2026-12-06：两形态的资产目录都以「资产」结尾（短剧 05_资产 / 短视频 01_资产），
+                # 用后缀判断而不是精确匹配目录名，避免将来改名再漏。
+                if c.suffix.lower() == ".md" and any(
+                        part.endswith("资产") or part.endswith("素材")
+                        or part in ("assets",)
+                        for part in c.parts[:-1]):
+                    continue
+                files.append(c)
         elif p.is_file():
             files.append(p)
     for f in files:
@@ -283,4 +313,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

@@ -29,20 +29,34 @@ AI 短剧的难点不在单个镜头，在两处：
 | 入口弹性 | 十段各有最小输入，缺什么只问什么 |
 | 结果可机检 | 结构、引用、血缘、接缝、成本、改稿影响面都有脚本量化 |
 
+## 三种形态
+
+| 形态 | `form` | 骨架 | 阶段视图 | 执行器 |
+|---|---|---|---|---|
+| 短剧（默认） | `drama` | 11 目录 + `第N集/`，逐集解锁 | 十段路由 | 本仓脚本 |
+| 短视频 | `short` | **独立 6 目录**（`01_资产/02_项目/03_脚本/04_分镜/05_发布/06_云端AI key/`），单条 ≤60s | 十段路由，09 段含双轨审核 | 本仓脚本 |
+| 视频复刻 | `replica` | `00_输入/01_切片/…/06_二采/` | **七步流程** | 外部技能，本仓只识别 |
+
+短剧的 `11_云端AI key/` 与短视频的 `06_云端AI key/` 各建四个空文件（`api_key_RH 国内站.txt` / `api_key_RH 国外站 .txt` / `api_key_chenyu.txt` / `api_key_zzai.txt`），与复刻形态 `08_云端AI key/` 同名；已存在不覆盖，Key 值不写入任何入库文件。
+
+短剧与短视频目录名**零重名**，脚本凭目录名即可判形态；旧短视频项目跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架（移动非删除、逐条哈希对账）。
+
+复刻形态不重复实现执行逻辑：切镜归 `shot-cut-calibrator`、一采/二采归 `viggle-first-pass-automation`、提示词归 `viggle-remake-prompt`。本仓提供 `studio.py status` 的七步进度识别。
+
 ## 十段路由
 
 | # | 阶段 | 产物 | 门禁 |
 |---|---|---|---|
-| 01 | 概念锚定 | `01_story/synopsis.md` | 一句话故事能复述且带得出代价 |
-| 02 | 角色圣经 | `01_story/characters.md` | 三维表齐，无同型人物 |
-| 03 | 世界观（可选） | `01_story/worldbuilding.md` | 限制真拦住过主角 |
-| 04 | 分场大纲 | `01_story/第N集/treatment.md` | 每场有转折，无纯解说场 |
-| 05 | 剧本融合 | `02_script/第N集/剧本.md` | `check_script.py` 无错误 |
-| 06 | 资产与场景板 | `03_资产/`、`07_场景板/` | `check_refs.py` 无断链 |
-| 07 | 表演层（可选） | `04_表演/第N集/acting-vNN.md` | 五支柱自检 |
+| 01 | 概念锚定 | `03_故事/synopsis.md` | 一句话故事能复述且带得出代价 |
+| 02 | 角色圣经 | `03_故事/characters.md` | 三维表齐，无同型人物 |
+| 03 | 世界观（可选） | `03_故事/worldbuilding.md` | 限制真拦住过主角 |
+| 04 | 分场大纲 | `03_故事/第N集/treatment.md` | 每场有转折，无纯解说场 |
+| 05 | 剧本融合 | `04_剧本/第N集/剧本.md` | `check_script.py` 无错误 |
+| 06 | 资产与场景板 | `05_资产/`、`09_场景板/` | `check_refs.py` 无断链 |
+| 07 | 表演层（可选） | `06_表演/第N集/acting-vNN.md` | 五支柱自检 |
 | 08 | 分镜与提示词 | `07_分镜/`、`08_提示词/` | `validate_storyboard.py` PASS |
-| 09 | 出片与台账 | `07_分镜/*/视频段/` | `ledger_check.py` 通过 |
-| 10 | 后期与发布 | 成片 + 发布包 | `qa_batch.py` 通过，真看过 |
+| 09 | 出片与台账 | `07_分镜/*/视频段/` | `ledger_check.py` 通过 + 双轨审核就绪 |
+| 10 | 后期与发布 | `10_发布/` 成片 + 发布包 | `qa_batch.py` 通过，真看过 |
 
 04 分场、05 剧本、07 表演、08 分镜、09 出片按集分摊；其余全剧一份。
 
@@ -58,9 +72,10 @@ AI 短剧的难点不在单个镜头，在两处：
 ## 常用命令
 
 ```bash
-python scripts/studio.py init <目录> --episodes 24         # 建项目（七目录 + 控制文件）
+python scripts/studio.py init <目录> --episodes 24         # 建项目（七目录 + 发布 + 云端 Key + 控制文件）
 python scripts/studio.py status <目录>                     # 扫盘出进度、焦点段、改稿提示
 python scripts/studio.py check  <目录>                     # 跑全部门禁
+python scripts/dual_review.py  <分镜目录>                  # 出双轨审核页（整片 + 逐段）；多集加 --all
 python scripts/ledger_check.py  <目录>                     # 账本机检（段门禁/版本链/首帧）
 python scripts/impact_graph.py  query <目录> --asset @顾寒   # 改这个角色要重出哪些段
 python scripts/concat_clips.py  <视频段目录> --apply        # 拼接（只拼已审核采用的段）
@@ -108,7 +123,7 @@ python tools/rv_compile.py <产物目录> --check
 ```
 SKILL.md             技能本体（十段路由 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）
-scripts/             37 个脚本，全部带 --selftest
+scripts/             39 个脚本，全部带 --selftest
 tools/               20 个生产线工具（rv_* 反推 / biz_* 工艺线），非技能本体
 examples/            示例项目
 ```
@@ -132,7 +147,7 @@ pip install scenedetect                 # rv_* 默认切点引擎（未装可用
 for s in scripts/*.py; do python "$s" --selftest || echo "FAIL $s"; done
 ```
 
-CI 在推送到 main 和 PR 时跑六步：37 脚本 selftest / 技能体检 / 触发评测 / CLI 契约 / 示例端到端 / 分镜迁移往返。
+CI 在推送到 main 和 PR 时跑六步：39 脚本 selftest / 技能体检 / 触发评测 / CLI 契约 / 示例端到端 / 分镜迁移往返。
 
 ## 许可证
 

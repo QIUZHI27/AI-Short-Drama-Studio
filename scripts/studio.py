@@ -52,6 +52,8 @@ HERE = Path(__file__).resolve().parent
 STUDIO_NAME = "studio.json"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 SB_EXTS = {".json"}
+# 分镜目录里的非分镜 JSON：账本/清单/派生索引都不当分镜校验（2026-12-06）
+NON_STORYBOARD_JSON = {"_manifest.json", "_ledger.json", "_impact.json", "_inputs.json"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 EP_RE = re.compile(r"^第(\d+)集$")
 CONFIG_DEFAULTS = {
@@ -67,8 +69,36 @@ CONFIG_DEFAULTS = {
 }
 # 注意：layout 不进默认值——进了默认值会让老项目的 studio.json 被误判成 v3
 
-FORMS = ("drama", "short")
-SCRIPT_NAMES = {"drama": "剧本.md", "short": "脚本.md"}
+# 三种形态（2026-12-06）：
+#   drama   短剧    多集叙事，集级子目录，逐集解锁
+#   short   短视频  单条 ≤60s，扁平目录，一次交付
+#   replica 视频复刻 治理层只识别，执行器在外部技能（shot-cut-calibrator +
+#           viggle-first-pass-automation + viggle-remake-prompt），本仓不接管
+FORMS = ("drama", "short", "replica")
+SCRIPT_NAMES = {"drama": "剧本.md", "short": "脚本.md", "replica": None}
+
+# 复刻形态的固定目录（外部技能 init 建好，本仓只读不建）
+REPLICA_DIRS = {
+    "input": "00_输入",
+    "cuts": "01_切片",
+    "prompts": "02_提示词",
+    "pass1": "03_一采",
+    "review": "04_审核",
+    "tasks": "05_任务记录",
+    "pass2": "06_二采",
+    "refs": "07_人物替换",
+    "keys": "08_云端AI key",
+}
+# 复刻七步（AGENTS.md 定版）：每步有可判定的产物
+REPLICA_STEPS = (
+    ("cuts", "切镜", "01_切片", "切片预览经用户认可（_ledger 或 project.json 的 cuts_reviewed）"),
+    ("prompts", "提示词", "02_提示词", "每段一份六段式英文，段名独占一行"),
+    ("pass1", "一采", "03_一采", "逐段出片，按段号命名"),
+    ("assemble1", "一采接缝", "04_审核/一采成片.mp4", "总帧数 == 源片总帧"),
+    ("dualtrack", "双轨审核", "04_审核/双轨审核.html", "整片 + 逐片两轨都看"),
+    ("pass2", "二采", "06_二采", "只对已审通过的一采做"),
+    ("assemble2", "二采接缝", "06_二采/批次/二采成片.mp4", "最终交付物"),
+)
 
 # ---- 十段阶段表 ----
 # key 是稳定标识（机读、看板着色、selftest 断言都用它）；label 是中文段名。
@@ -110,7 +140,35 @@ LAYOUT_V3 = {
     "shots": "07_分镜",
     "prompts": "08_提示词",
     "plates": "09_场景板",
+    "publish": "10_发布",
+    "keys": "11_云端AI key",
 }
+# 短视频形态独立骨架（2026-12-06 用户要求「短剧与短视频完全隔离」）：
+# 6 目录，与短剧的 11 个顶层目录**零重名**——脚本仅凭目录名即可判形态，
+# 不再依赖 studio.json 的 form 字段。单条交付只保留真正用得上的层：
+# 脚本.md 自带分镜表，故无独立「故事/表演/场景板/提示词」层。
+LAYOUT_SHORT = {
+    "project": "02_项目",
+    "inbox": "01_资产",
+    # 以下四项是「阶段键 → 落点」的别名，不额外建目录：
+    # 短视频无独立故事/表演/场景板/提示词层——故事并进项目文档，表演并进脚本，
+    # 提示词直接写在脚本的分镜表里。故这些键指向 __none__（不存在的目录），
+    # 让下游扫盘自然扫到空，而不是误把脚本.md 当提示词稿。
+    "story": "02_项目",
+    "script": "03_脚本",
+    "assets": "01_资产",
+    "performance": "02_项目",
+    "shots": "04_分镜",
+    "prompts": "__none__",
+    "plates": "__none__",
+    "publish": "05_发布",
+    "keys": "06_云端AI key",
+}
+# 短视频形态真正要建的目录（别名项不重复建）
+SHORT_TOP_DIRS = ("01_资产", "02_项目", "03_脚本", "04_分镜", "05_发布", "06_云端AI key")
+# 短剧形态顶层目录（含发布与 Key）
+DRAMA_TOP_DIRS = ("01_原始素材投放区", "02_项目文档", "03_故事", "04_剧本", "05_资产",
+                  "06_表演", "07_分镜", "08_提示词", "09_场景板", "10_发布", "11_云端AI key")
 # 旧英文目录名：磁盘上存在时沿用，保证老项目不被误判与漏读。
 LAYOUT_V3_EN = {
     "project": "00_project",
@@ -151,12 +209,27 @@ LAYOUT_V3_CN_PLAIN = {
 LAYOUT_V2 = {"assets": "素材", "plates": "场景板"}
 
 
+def is_short_layout(root: Path, cfg=None):
+    """磁盘上是否为短视频独立骨架（2026-12-06 起）。
+
+    判据：`03_脚本/` 与 `04_分镜/` 同时存在。这两个目录名短剧侧不产出，
+    所以能单凭目录名认出来，不依赖 studio.json。
+    旧短视频项目（共用七目录名）没有这两个，返回 False，走老路径兼容。
+    """
+    return (root / LAYOUT_SHORT["script"]).is_dir() and (root / LAYOUT_SHORT["shots"]).is_dir()
+
+
 def resolve_layout(root: Path, cfg=None):
-    """按磁盘实况解析目录名：新带序 > 旧带序(00重复) > 无序号中文 > 旧英文（老项目零迁移）。
+    """按磁盘实况解析目录名：短视频独立骨架 > 新带序 > 旧带序(00重复) > 无序号中文 > 旧英文。
 
     规则：任一端点目录（项目文档系 或 剧本系）存在即认定该套命名。
     多套都存在时按上述优先级取第一套，不混读。
+    2026-12-06：短视频形态改独立骨架后，先判它，避免与短剧七目录混读。
     """
+    if (cfg or {}).get("form") == "short" and is_short_layout(root, cfg):
+        return dict(LAYOUT_SHORT)
+    if is_short_layout(root, cfg):
+        return dict(LAYOUT_SHORT)
     candidates = (LAYOUT_V3, LAYOUT_V3_CN_DUP00, LAYOUT_V3_CN_PLAIN, LAYOUT_V3_EN)
     for names in candidates:
         if (root / names["project"]).is_dir() or (root / names["script"]).is_dir():
@@ -324,18 +397,20 @@ def storyboard_jsons(shots: Path):
     d = shots if shots.name != "分镜" else shots
     if not d.is_dir():
         return []
-    return [p for p in d.glob("*.json") if p.name != "_manifest.json"]
+    return [p for p in d.glob("*.json") if p.name not in NON_STORYBOARD_JSON]
 
 
 def short_storyboard_root(root: Path, cfg=None):
-    """短视频：分镜目录直接挂在项目根或 05_shots/，且分镜表通常写在 脚本.md 里。"""
+    """短视频：分镜目录直接挂在项目根或分镜目录，且分镜表通常写在 脚本.md 里。"""
     out = []
-    dirs = [root / "07_分镜"]
+    dirs = []
     if detect_layout(root, cfg) == "v3":
         dirs.append(root / resolve_layout(root, cfg)["shots"])
+    else:
+        dirs.append(root / "07_分镜")  # v2 老结构回退
     for d in dirs:
         if d.is_dir():
-            out += [p for p in d.glob("*.json") if p.name != "_manifest.json"]
+            out += [p for p in d.glob("*.json") if p.name not in NON_STORYBOARD_JSON]
             out += [p for p in d.glob("*.md")]
     script = root / SCRIPT_NAMES["short"]
     if not script.is_file() and detect_layout(root, cfg) == "v3":
@@ -345,8 +420,15 @@ def short_storyboard_root(root: Path, cfg=None):
             text = script.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             text = ""
-        # 脚本里出现时间轴分镜表，即视为分镜已产出
-        if re.search(r"\|\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+", text):
+        # 脚本里出现分镜表即视为分镜已产出（2026-12-06 放宽）：
+        # 原来只认「数字-数字」的时间区间，但「4 镜 × 每镜 4 shot」这类表首列是镜号，
+        # 时间在单独的 actual 秒 列里，永远匹配不到。改为认表格结构 + 分镜相关标题。
+        has_table = bool(re.search(r"^\|.+\|$", text, re.M))
+        has_sb_head = bool(re.search(r"#{2,4}\s*.*(镜头切分|分镜表|分镜清单|镜头表)", text))
+        if has_table and has_sb_head:
+            out.append(script)
+        elif re.search(r"\|\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+", text):
+            # 兼容旧格式：时间轴式分镜表（首列是时间区间）
             out.append(script)
     return out
 
@@ -389,11 +471,17 @@ def fmt_time(ts):
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
 
 
-def publish_files(root: Path):
-    d = root / "10_发布"
-    if not d.is_dir():
-        d = root / "发布"
-    return [p for p in d.rglob("*") if p.is_file()] if d.is_dir() else []
+def publish_files(root: Path, cfg=None):
+    """发布包文件：按实际布局取目录（短视频 05_发布 / 短剧 10_发布 / v2 发布）。"""
+    names = resolve_layout(root, cfg or {})
+    cands = [names.get("publish"), "10_发布", "发布"]
+    for name in cands:
+        if not name:
+            continue
+        d = root / name
+        if d.is_dir():
+            return [p for p in d.rglob("*") if p.is_file()]
+    return []
 
 
 def doc_ready(p: Path):
@@ -424,9 +512,142 @@ def stage_docs(root: Path, cfg, key):
     return root / resolve_layout(root, cfg)["story"] / names[key]
 
 
+def detect_replica(root: Path):
+    """判复刻项目：有 00_输入/ 且 project.json 或 01_切片/ 存在。
+
+    复刻项目的目录由外部技能 init 建立，与本仓七目录完全不同名，故用独立判据，
+    不参与 detect_layout 的 v2/v3 判断。
+    """
+    if not (root / REPLICA_DIRS["input"]).is_dir():
+        return False
+    return (root / "project.json").is_file() or (root / REPLICA_DIRS["cuts"]).is_dir()
+
+
+def collect_replica(root: Path):
+    """复刻形态的进度采集：七步各判存在性，不读执行器内部状态。
+
+    只做治理层识别——切片质量、一采像不像、接缝好不好都不在这里判，
+    那些归外部技能与人工审核。本函数只回答「七步走到哪一步了」。
+    """
+    proj = root / "project.json"
+    meta = {}
+    if proj.is_file():
+        try:
+            meta = json.loads(proj.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            meta = {}
+
+    # 步骤产物判定
+    cuts_dir = root / REPLICA_DIRS["cuts"]
+    # 切段清单以 cuts.json 为准（2026-12-06 实测修）：切镜工具会在 01_切片/ 同时留下
+    # source24.mp4（24fps 规范化中间片）与 *.npy 分析文件，直接 glob("*.mp4") 会把
+    # 中间片算成一段（实测出现「2 段」但只切出 1 段）。
+    cut_files = []
+    cuts_json = cuts_dir / "cuts.json"
+    if cuts_json.is_file():
+        try:
+            cut_files = [Path(s["path"]) for s in
+                         (json.loads(cuts_json.read_text(encoding="utf-8")).get("segments") or [])
+                         if s.get("path") and Path(s["path"]).is_file()]
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError, KeyError):
+            cut_files = []
+    if not cut_files and cuts_dir.is_dir():
+        # 无 cuts.json 时退回扫 *.mp4，但仍排除规范化中间片
+        cut_files = [p for p in cuts_dir.glob("*.mp4") if p.name != "source24.mp4"]
+    cuts_ok = bool(meta.get("cuts_reviewed")) or (cuts_dir / "切片审核.html").is_file()
+
+    pr_dir = root / REPLICA_DIRS["prompts"]
+    pr_files = [p for p in pr_dir.glob("*.txt")] if pr_dir.is_dir() else []
+
+    p1_dir = root / REPLICA_DIRS["pass1"]
+    p1_files = [p for p in p1_dir.glob("*.mp4")] if p1_dir.is_dir() else []
+
+    rev_dir = root / REPLICA_DIRS["review"]
+    asm1 = rev_dir / "一采成片.mp4"
+    dual = rev_dir / "双轨审核.html"
+
+    p2_dir = root / REPLICA_DIRS["pass2"]
+    # 二采成片两个合法位置（2026-12-06 实测修）：
+    #   ① 06_二采/二采成片.mp4        ← swap_project.py stage2-local --assemble-only 的真实产出
+    #   ② 06_二采/批次/二采成片.mp4   ← 旧文档口径 / 云端二采 stage2-run 的产出
+    # 原实现只认 ②，本地二采做完后第 7 步永远判「待做」（实测复现）。
+    asm2_cands = [p2_dir / "二采成片.mp4", p2_dir / "批次" / "二采成片.mp4"]
+    asm2 = next((p for p in asm2_cands if p.is_file()), asm2_cands[0])
+    # 只数逐段产物，排除接缝成片（2026-12-06 实测：rglob 会把成片算成一段）。
+    # 二采片段实际落在 06_二采/片段/N.mp4（stage2-local 的产出位置），
+    # 也可能直接落 06_二采/N.mp4；两处都收，但不收成片本身。
+    p2_files = []
+    if p2_dir.is_dir():
+        p2_files = [p for p in p2_dir.rglob("*.mp4")
+                    if p.is_file() and p.name != "二采成片.mp4"]
+
+    steps = [
+        {"key": "cuts", "name": "切镜", "done": bool(cut_files) and cuts_ok,
+         "detail": f"{len(cut_files)} 片" + ("" if cuts_ok else "（未审）")},
+        {"key": "prompts", "name": "提示词", "done": len(pr_files) >= len(cut_files) and bool(pr_files),
+         "detail": f"{len(pr_files)}/{len(cut_files)} 份"},
+        {"key": "pass1", "name": "一采", "done": len(p1_files) >= len(cut_files) and bool(p1_files),
+         "detail": f"{len(p1_files)}/{len(cut_files)} 段"},
+        {"key": "assemble1", "name": "一采接缝", "done": asm1.is_file(),
+         "detail": asm1.name if asm1.is_file() else "未接缝"},
+        {"key": "dualtrack", "name": "双轨审核", "done": dual.is_file() and meta.get("status") in
+         ("stage1_approved", "stage2_running", "stage2_done", "delivered"),
+         "detail": f"状态 {meta.get('status') or '未知'}"},
+        {"key": "pass2", "name": "二采", "done": bool(p2_files),
+         "detail": f"{len(p2_files)} 段"},
+        {"key": "assemble2", "name": "二采接缝", "done": asm2.is_file(),
+         "detail": asm2.name if asm2.is_file() else "未接缝"},
+    ]
+    done_n = sum(1 for s in steps if s["done"])
+    nxt = next((s for s in steps if not s["done"]), None)
+    return {
+        "form": "replica",
+        "project": str(root),
+        "title": meta.get("id", root.name)[:8] if meta.get("id") else root.name,
+        "source": meta.get("source", ""),
+        "status": meta.get("status", ""),
+        "steps": steps,
+        "done": done_n,
+        "total": len(steps),
+        "next": nxt,
+        "segments": len(cut_files),
+        "has_audio": bool(meta.get("source_info", {}).get("has_audio")),
+    }
+
+
+def detect_form_by_dirs(root: Path):
+    """仅凭顶层目录名判形态（2026-12-06，完全隔离后可用）。
+
+    返回 'drama' / 'short' / 'replica' / None（判不出）。
+    优先级：复刻（00_输入 + project.json）> 短视频（03_脚本 + 04_分镜）> 短剧（03_故事 或 04_剧本）。
+    旧短视频项目（共用七目录名）会落到 'drama'——这是已知的向后兼容行为，
+    靠 studio.json 的 form 字段纠偏；新项目不再有此问题。
+    """
+    if detect_replica(root):
+        return "replica"
+    if is_short_layout(root):
+        return "short"
+    if (root / LAYOUT_V3["story"]).is_dir() or (root / LAYOUT_V3["script"]).is_dir():
+        return "drama"
+    return None
+
+
 def collect(root: Path):
     cfg = load_config(root)
+    has_cfg = (root / STUDIO_NAME).is_file()
     form = cfg.get("form") or "drama"
+    # 形态判定优先级（2026-12-06 完全隔离后）：
+    #   ① 无配置 → 完全靠目录名判（新增，短视频有独立骨架后可行）
+    #   ② 有配置 → studio.json 的 form 最高
+    #   ③ 两者都判不出短剧时，才用 detect_replica 兜底（复刻目录由外部技能建，常无配置）
+    if not has_cfg:
+        by_dir = detect_form_by_dirs(root)
+        if by_dir:
+            form = by_dir
+    if form == "replica":
+        return collect_replica(root)
+    if not has_cfg and form != "short" and detect_replica(root):
+        return collect_replica(root)
     names = STAGE_NAMES[form]
     paths = layout_paths(root, cfg)
     us = units(root, cfg)
@@ -460,7 +681,7 @@ def collect(root: Path):
     plate_dir = paths["plates"]
     plate_files = ([p for p in plate_dir.rglob("*") if p.is_file()]
                    if plate_dir.is_dir() else [])
-    pub = publish_files(root)
+    pub = publish_files(root, cfg)
     total = len(us) if us else 1
     stages = []
 
@@ -504,7 +725,7 @@ def collect(root: Path):
 
     # ---- 05 剧本融合（原剧本台）----
     script_done = sum(1 for x in per if x["script"])
-    unit_word = "集剧本" if form == "drama" else "条脚本"
+    unit_word = {"drama": "集剧本", "short": "条脚本"}.get(form, "产物")
     stages.append(stage("script", script_done, total,
                         f"{script_done}/{total} {unit_word}就位"
                         if us else f"尚无 {SCRIPT_NAMES[form]}", names))
@@ -519,7 +740,11 @@ def collect(root: Path):
 
     # ---- 07 表演层（可选段）----
     act_done = sum(1 for x in per if x["acting"])
-    act_note = "v2 布局无此段（表演并进分镜提示词）"
+    # 提示语随形态：短视频没有独立表演层（并进脚本），不能沿用 v2 的措辞误导
+    if (cfg.get("form") or "drama") == "short":
+        act_note = "短视频形态无独立表演层（表演并入 03_脚本）"
+    else:
+        act_note = "v2 布局无此段（表演并进分镜提示词）"
     if detect_layout(root, cfg) != "v3" or optional:
         stages.append(stage("performance", act_done, total,
                             f"{act_done}/{total} 集有表演稿" if act_done else act_note,
@@ -533,7 +758,7 @@ def collect(root: Path):
     sb_done = sum(1 for x in per if x["storyboard"])
     plate_done = sum(1 for x in per if x["plates"])
     pr_done = sum(1 for x in per if x["prompts"])
-    sb_word = "分镜 JSON" if form == "drama" else "分镜表"
+    sb_word = {"drama": "分镜 JSON", "short": "分镜表"}.get(form, "分镜")
     detail8 = (f"{sb_done}/{total} {sb_word} · {plate_done} 份定稿图"
                if us else "尚无分镜目录")
     if pr_done:
@@ -553,6 +778,10 @@ def collect(root: Path):
                if us else "尚无成片目录")
     if ledger_bits:
         detail9 += f" · {ledger_bits}"
+    # 双轨审核进度（2026-12-06）：整片轨/逐段轨分别就绪才可交付
+    dual_bits = dual_track_overview(us)
+    if dual_bits:
+        detail9 += f" · {dual_bits}"
     stages.append(stage("video", vid_done, total, detail9, names))
 
     # ---- 10 后期与发布 ----
@@ -580,7 +809,7 @@ def collect(root: Path):
         "title": cfg["title"],
         "aspect": cfg.get("aspect", ""),
         "model": cfg.get("model", ""),
-        "episodes": len(eps) if form == "drama" else 1,
+        "episodes": len(eps) if form == "drama" else 1,  # short/replica 都是单条
         "configured_episodes": cfg["episodes"],
         "publish_files": len(pub),
         "stages": stages,
@@ -672,6 +901,46 @@ def ledger_overview(root: Path, us):
     return " · ".join(parts)
 
 
+def dual_track_overview(us):
+    """双轨审核就绪度（2026-12-06）：按**单位**（每集/本片）独立判，不跨集相加。
+
+    跨集相加会把两集状态串味——第 1 集成片 + 第 2 集只有视频段，加总后
+    显示「双轨就绪」，实际第 2 集缺片。所以这里逐单位判，全齐才算就绪。
+
+    返回 '双轨就绪' / '双轨 N/M 齐 · 第X集缺成片…' / ''（无分镜目录）。
+    只读，不写文件；页面生成归 dual_review.py。
+    """
+    def mp4s(d):
+        if not d or not Path(d).is_dir():
+            return 0
+        return len([p for p in Path(d).glob("*")
+                    if p.is_file() and p.suffix.lower() in VIDEO_EXTS])
+
+    seen = False
+    ready, gaps = 0, []
+    for u in us:
+        dirs = [Path(d) for d in (u.get("sbd"), u.get("dir")) if d and Path(d).is_dir()]
+        if not dirs:
+            continue
+        seen = True
+        whole_n = sum(mp4s(d / "成片") for d in dirs)
+        seg_n = sum(mp4s(d / "视频段") for d in dirs)
+        label = u.get("label") or "本片"
+        if whole_n and seg_n:
+            ready += 1
+        elif seg_n:
+            gaps.append(f"{label}缺成片")
+        elif whole_n:
+            gaps.append(f"{label}缺片段")
+        else:
+            gaps.append(f"{label}皆缺")
+    if not seen:
+        return ""
+    if not gaps:
+        return "双轨就绪"
+    return f"双轨 {ready}/{len(us)} 齐 · " + "、".join(gaps)
+
+
 def impact_warnings(root: Path, us, paths=None):
     """改稿回流提示：比较上下游产物时间，只提示不阻断。
 
@@ -727,12 +996,46 @@ def cost_summary(root: Path):
     return summarize(fold_state(events), bad)
 
 
+def print_status_replica(info):
+    """复刻形态状态输出：七步流程，不套十段路由。
+
+    与十段的区别：复刻没有「创作」段（源片已定），七步全是执行与审核，
+    且第 4/7 步（两次接缝）与第 5 步（双轨审核）是硬要求，缺一不可。
+    """
+    print(f"视频复刻 · {info['title']}")
+    print(f"项目：{info['project']}")
+    src = info.get("source") or "（未记录源片）"
+    print(f"形态 视频复刻 · 源片 {src} · {info['segments']} 段 · "
+          f"状态 {info['status'] or '未记录'}\n")
+    print(f"{'步':<4}{'环节':<14}{'进度':<8}说明")
+    marks = {True: "完成", False: "待做"}
+    for i, s in enumerate(info["steps"], 1):
+        print(f"{i:<4}{s['name']:<14}{marks[s['done']]:<8}{s['detail']}")
+    print()
+    nxt = info.get("next")
+    if nxt:
+        print(f"当前焦点：{nxt['name']}（{nxt['detail']}）")
+        if nxt["key"] in ("assemble1", "dualtrack", "assemble2"):
+            print("  注意：第 4/7 步（两次接缝）与第 5 步（双轨审核）是硬要求，不能省略。")
+    else:
+        print("七步全部完成。")
+    print("执行器：切镜 shot-cut-calibrator · 一采/二采 viggle-first-pass-automation · "
+          "提示词 viggle-remake-prompt（均在本仓之外）")
+
+
 def print_status(info):
+    # 复刻形态：七步视图，不与十段路由混排（2026-12-06）
+    if info.get("form") == "replica":
+        print_status_replica(info)
+        return
     form_label = {"drama": "短剧", "short": "短视频"}.get(info["form"], info["form"])
     print(f"{'短剧' if info['form'] == 'drama' else '短视频'}工作室 · 《{info['title']}》")
     print(f"项目：{info['project']}")
     scope = f"{info['episodes']} 集" if info["form"] == "drama" else "单条"
-    layout_note = "七目录" if info.get("layout") == "v3" else "旧多集布局"
+    if info["form"] == "short":
+        layout_note = "短视频 6 目录" if is_short_layout(Path(info["project"])) else "旧七目录（可迁）"
+    else:
+        layout_note = "七目录" if info.get("layout") == "v3" else "旧多集布局"
     print(f"形态 {form_label} · 画幅 {info['aspect']} · 模型 {info['model']} · "
           f"{scope} · 布局 {layout_note}\n")
     print(f"{'段':<4}{'阶段':<16}{'进度':<10}{'状态':<8}说明")
@@ -1155,18 +1458,77 @@ ROUTING_TEMPLATE = """# 当前路由（由路由维护）
 """
 
 
+# 云端 Key 文件（2026-12-06）：与复刻形态 08_云端AI key/ 下的四个空文件同名
+CLOUD_KEY_DIR = "11_云端AI key"
+CLOUD_KEY_FILES = (
+    "api_key_RH 国内站.txt",
+    "api_key_RH 国外站 .txt",
+    "api_key_chenyu.txt",
+    "api_key_zzai.txt",
+)
+
+
+def ensure_cloud_keys(root: Path, dirname=None):
+    """建 Key 目录与四个空 Key 文件；已存在的不覆盖（保护用户已填的 Key）。
+
+    dirname 由调用方按形态传入（短剧 11_云端AI key / 短视频 06_云端AI key）。
+    返回 (目录是否新建, 新建的空文件数)。Key 内容绝不落盘到 git——项目目录本身
+    在用户侧，本仓库不跟踪。
+    """
+    d = root / (dirname or CLOUD_KEY_DIR)
+    created_dir = not d.is_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for name in CLOUD_KEY_FILES:
+        f = d / name
+        if not f.exists():
+            f.write_text("", encoding="utf-8", newline="\n")
+            n += 1
+    return created_dir, n
+
+
+def init_replica_hint(root: Path):
+    """复刻项目不由本仓 init：目录属外部技能，这里只做引导，不建空骨架。
+
+    建空骨架会与外部技能的 init 冲突（两套 00_输入/ 同名不同内容），
+    所以本函数只打印正确命令，不写任何文件。
+    """
+    print(f"视频复刻形态不由本仓初始化：{root}")
+    print()
+    print("复刻项目的目录与账本由外部技能建立，本仓只做治理层识别（status/看板）。")
+    print("正确入口：")
+    print("  1. 切镜    shot-cut-calibrator  → shot_cut.py analyze/regroup/sheet")
+    print("  2. 一采    viggle-first-pass-automation → swap_project.py init")
+    print("  3. 提示词  viggle-remake-prompt  → 六段式英文")
+    print()
+    print("init 完成后，用本脚本查看七步进度：")
+    print(f"  python scripts/studio.py status {root}")
+    print()
+    print("本仓不接管切镜/一采/提示词/接缝的执行逻辑——那四个能力在外部技能里，")
+    print("重复实现会导致两套代码同步成本（AGENTS.md 已定：复刻非本仓发布物）。")
+    return 0
+
+
 def cmd_init(args):
     root = Path(args.root).resolve()
+    form = args.form
+
+    # 复刻形态不走七目录：目录由外部技能 init 建立（2026-12-06）
+    if form == "replica":
+        return init_replica_hint(root)
+
     cfg_file = root / STUDIO_NAME
     already = cfg_file.is_file()
-    form = args.form
     root.mkdir(parents=True, exist_ok=True)
+    # 目录表随形态走：短视频 6 目录独立骨架，短剧 11 目录（2026-12-06 完全隔离）
+    names = LAYOUT_SHORT if form == "short" else LAYOUT_V3
+    top_dirs = SHORT_TOP_DIRS if form == "short" else DRAMA_TOP_DIRS
 
-    # 七目录骨架：控制文件 + 阶段目录
-    for key in ("project", "inbox", "story", "script", "assets",
-                "performance", "shots", "prompts", "plates"):
-        (root / LAYOUT_V3[key]).mkdir(parents=True, exist_ok=True)
-    (root / LAYOUT_V3["project"] / "history").mkdir(exist_ok=True)
+    for d in top_dirs:
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / names["project"] / "history").mkdir(exist_ok=True)
+    # 云端 Key：两形态都建，目录名由 names["keys"] 给出（短视频 06_ / 短剧 11_）
+    ensure_cloud_keys(root, names["keys"])
 
     # 三份控制文件只在缺失时写，不覆盖用户已填内容
     controls = {
@@ -1175,29 +1537,33 @@ def cmd_init(args):
         "routing.md": ROUTING_TEMPLATE,
     }
     for name, body in controls.items():
-        f = root / LAYOUT_V3["project"] / name
+        f = root / names["project"] / name
         if not f.exists():
             f.write_text(body, encoding="utf-8", newline="\n")
 
     if form == "short":
-        sp = root / LAYOUT_V3["script"]
-        (root / LAYOUT_V3["shots"] / "视频段").mkdir(parents=True, exist_ok=True)
-        (root / LAYOUT_V3["shots"] / "成片").mkdir(parents=True, exist_ok=True)
-        (root / "10_发布").mkdir(exist_ok=True)
+        sp = root / names["script"]
+        shots = root / names["shots"]
+        for sub in ("视频段", "成片", "审核", "废弃"):
+            (shots / sub).mkdir(parents=True, exist_ok=True)
         script = sp / SCRIPT_NAMES["short"]
         if not script.exists():
             script.write_text(
                 "# 短视频脚本\n\n"
                 "（本文件=短端口播稿+分镜表。目标时长写进 studio.json 的 target_seconds；"
-                f"出场人物/场景用 @ 引用名，素材放 {LAYOUT_V3['assets']}/。）\n",
+                f"出场人物/场景用 @ 引用名，素材放 {names['assets']}/。）\n",
                 encoding="utf-8", newline="\n")
     else:
         for ep in range(1, max(1, args.episodes) + 1):
             for key in ("story", "script", "performance", "shots", "prompts"):
-                (root / LAYOUT_V3[key] / f"第{ep}集").mkdir(parents=True, exist_ok=True)
-            (root / LAYOUT_V3["shots"] / f"第{ep}集" / "视频段").mkdir(exist_ok=True)
-            (root / LAYOUT_V3["shots"] / f"第{ep}集" / "成片").mkdir(exist_ok=True)
-            script = root / LAYOUT_V3["script"] / f"第{ep}集" / SCRIPT_NAMES["drama"]
+                (root / names[key] / f"第{ep}集").mkdir(parents=True, exist_ok=True)
+            ep_shots = root / names["shots"] / f"第{ep}集"
+            ep_shots.joinpath("视频段").mkdir(exist_ok=True)
+            ep_shots.joinpath("成片").mkdir(exist_ok=True)
+            # 审核/ 与 废弃/：双轨审核页与废弃版本隔离区的落点（2026-12-06）
+            ep_shots.joinpath("审核").mkdir(exist_ok=True)
+            ep_shots.joinpath("废弃").mkdir(exist_ok=True)
+            script = root / names["script"] / f"第{ep}集" / SCRIPT_NAMES["drama"]
             if not script.exists():
                 script.write_text(
                     f"# 第{ep}集 剧本\n\n（本集剧本：按剧情节点切分，每集有独立的钩子与收尾。"
@@ -1217,17 +1583,16 @@ def cmd_init(args):
     print(f"{kind}已就绪：{root}")
     if already:
         print(f"已有 {STUDIO_NAME}，保留原配置{'' if form == 'drama' else '（形态以配置为准）'}，只补齐目录。")
-    print(f"控制文件：{LAYOUT_V3['project']}/{{brief.md, project-status.md, routing.md}} · {LAYOUT_V3['inbox']}/")
     if form == "short":
-        print(f"阶段目录：{LAYOUT_V3['story']}/ · {LAYOUT_V3['script']}/ · {LAYOUT_V3['assets']}/ · "
-              f"{LAYOUT_V3['shots']}/ · 10_发布/")
-        print(f"目标时长 {args.target}s；下一步：写 {LAYOUT_V3['script']}/{SCRIPT_NAMES['short']} "
+        print(f"骨架（短剧/短视频完全隔离，6 目录）：{' · '.join(top_dirs)}/")
+        print(f"控制文件：{names['project']}/{{brief.md, project-status.md, routing.md}}")
+        print(f"目标时长 {args.target}s；下一步：写 {names['script']}/{SCRIPT_NAMES['short']} "
               f"→ python studio.py status .")
     else:
         eps = f"第1..{max(1, args.episodes)}集"
-        print(f"阶段目录：{LAYOUT_V3['story']}/ · {LAYOUT_V3['script']}/ · {LAYOUT_V3['assets']}/ · "
-              f"{LAYOUT_V3['performance']}/ · {LAYOUT_V3['shots']}/ · {LAYOUT_V3['prompts']}/ · {LAYOUT_V3['plates']}/")
-        print(f"集级子目录：{eps}/ 摊销在 {LAYOUT_V3['story'][:2]}/{LAYOUT_V3['script'][:2]}/"
+        print(f"骨架（11 目录）：{' · '.join(top_dirs)}/")
+        print(f"控制文件：{names['project']}/{{brief.md, project-status.md, routing.md}}")
+        print(f"集级子目录：{eps}/ 摊销在 {names['story']}/{names['script']}/"
               f"{LAYOUT_V3['performance'][:2]}/{LAYOUT_V3['shots'][:2]}/{LAYOUT_V3['prompts'][:2]} 内")
         print(f"下一步：填 {LAYOUT_V3['project']}/brief.md → 写 {LAYOUT_V3['story']}/synopsis.md"
               "（或直接从手上已有的那段开始） → python studio.py status .")
@@ -1289,6 +1654,18 @@ def cmd_check(args):
     if not root.is_dir():
         print(f"项目目录不存在：{root}")
         return 2
+    # 复刻形态没有十段机检项：它的校验在外部技能与 ledger_check 之外（2026-12-06）
+    # 形态判定与 collect 同口径：配置优先，目录启发式只在无 studio.json 时兜底
+    cfg = load_config(root)
+    has_cfg = (root / STUDIO_NAME).is_file()
+    if cfg.get("form") == "replica" or (
+            not has_cfg and cfg.get("form") != "short" and detect_replica(root)):
+        print(f"视频复刻项目：{root}")
+        print("复刻不走十段机检。可用的检查：")
+        print("  python scripts/ledger_check.py <目录>     # 若项目内有 _ledger.json")
+        print("  python scripts/input_freeze.py check <目录>  # 输入快照一致性")
+        print("切片质量、一采像不像、接缝是否达标由外部技能与人工审核判定。")
+        return 0
     res = run_check(root)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1308,8 +1685,17 @@ def selftest():
 
         # 七目录骨架与控制文件
         for d in ("02_项目文档", "01_原始素材投放区", "03_故事", "04_剧本", "05_资产",
-                  "06_表演", "07_分镜", "08_提示词", "09_场景板"):
+                  "06_表演", "07_分镜", "08_提示词", "09_场景板", "10_发布"):
             assert (root / d).is_dir(), d
+        # 显式断言：短剧形态也必须有 10_发布（2026-12-06 修：此前只在 short 分支建）
+        assert (root / "10_发布").is_dir(), "短剧形态缺 10_发布/"
+        # 11_云端AI key：短剧形态也要建，四个空 Key 文件齐（2026-12-06）
+        key_dir = root / CLOUD_KEY_DIR
+        assert key_dir.is_dir(), "短剧形态缺 11_云端AI key/"
+        for kname in CLOUD_KEY_FILES:
+            kf = key_dir / kname
+            assert kf.is_file(), f"缺 Key 文件 {kname}"
+            assert kf.stat().st_size == 0, f"新建的 Key 应为空：{kname}"
         for f in ("brief.md", "project-status.md", "routing.md"):
             assert (root / "02_项目文档" / f).is_file(), f
         assert (root / "02_项目文档" / "history").is_dir()
@@ -1402,6 +1788,23 @@ def selftest():
         info = collect(root)
         assert info["stages"][9]["done"] == 1, info["stages"][9]
 
+        # 双轨就绪按集独立判（2026-12-06）：第1集两轨齐，第2集只有视频段
+        # → 全局必须报「1/2 齐」，不能把集间数量相加后误报「双轨就绪」
+        ep2 = root / "07_分镜" / "第2集" / "视频段"
+        ep2.mkdir(parents=True, exist_ok=True)
+        (ep2 / "段01.mp4").write_bytes(b"")
+        info_dual = collect(root)
+        d9 = info_dual["stages"][8]["detail"]
+        assert "双轨就绪" not in d9, f"跨集串味：{d9}"
+        assert "1/2 齐" in d9, d9
+        assert "第2集缺成片" in d9, d9
+        # 补齐第2集两轨 → 才报全就绪
+        fd2 = root / "07_分镜" / "第2集" / "成片"
+        fd2.mkdir(parents=True, exist_ok=True)
+        (fd2 / "第2集_成片.mp4").write_bytes(b"")
+        info_all = collect(root)
+        assert "双轨就绪" in info_all["stages"][8]["detail"], info_all["stages"][8]
+
         html = render_board(info)
         assert "短剧工作室 · 测试短剧" in html
         assert html.count('class="st ') == 10, html.count('class="st ')
@@ -1485,16 +1888,50 @@ def selftest():
                                   aspect="9:16", model="seedance-2.5", form="short",
                                   target=45)
         assert cmd_init(args) == 0
-        assert (root / "04_剧本" / "脚本.md").is_file()
-        assert (root / "10_发布").is_dir()
+        # 短视频独立 6 目录骨架（2026-12-06 完全隔离）：与短剧 11 目录零重名
+        for d in SHORT_TOP_DIRS:
+            assert (root / d).is_dir(), d
+        assert (root / "03_脚本" / "脚本.md").is_file()
+        # 资产目录必须叫 01_资产（2026-12-06 用户要求改名，不是 01_素材）
+        assert (root / "01_资产").is_dir(), "短视频资产目录应为 01_资产/"
+        assert not (root / "01_素材").exists(), "旧名 01_素材 不该再出现"
+        assert not (root / "07_分镜").exists(), "短视频不该有短剧的 07_分镜/"
+        assert not (root / "04_剧本").exists(), "短视频不该有短剧的 04_剧本/"
+        # 顶层目录名与短剧零交集
+        short_names = {p.name for p in root.iterdir() if p.is_dir()}
+        overlap = short_names & set(DRAMA_TOP_DIRS)
+        assert not overlap, f"两形态目录重名：{overlap}"
+        # 06_云端AI key + 四个空 Key（短视频用 6 号位，不是短剧的 11 号）
+        key_dir = root / LAYOUT_SHORT["keys"]
+        assert key_dir.is_dir(), "短视频形态缺 06_云端AI key/"
+        n_keys = len(list(key_dir.glob("api_key_*.txt")))
+        assert n_keys == 4, f"应有 4 个 Key 文件，实际 {n_keys}"
+        # 无 studio.json 时仅凭目录名也要判出 short（完全隔离的核心指标）
+        assert detect_form_by_dirs(root) == "short", detect_form_by_dirs(root)
 
         info = collect(root)
         assert info["form"] == "short"
         assert info["stages"][4]["name"] == "脚本台", info["stages"][4]
         assert info["stages"][9]["name"] == "发布台", info["stages"][9]
+
+        # 双轨审核进度（2026-12-06）：空项目应显示「本片皆缺」
+        assert "本片皆缺" in info["stages"][8]["detail"], info["stages"][8]
+        # 只有逐段：应报「本片缺成片」，不能说就绪
+        vd = root / LAYOUT_SHORT["shots"] / "视频段"
+        fd = root / LAYOUT_SHORT["shots"] / "成片"
+        vd.mkdir(parents=True, exist_ok=True)
+        fd.mkdir(parents=True, exist_ok=True)
+        (vd / "段01.mp4").write_bytes(b"x")
+        info_seg = collect(root)
+        assert "本片缺成片" in info_seg["stages"][8]["detail"], info_seg["stages"][8]
+        assert "双轨就绪" not in info_seg["stages"][8]["detail"]
+        # 两轨齐 → 就绪
+        (fd / "本片_成片.mp4").write_bytes(b"x")
+        info2 = collect(root)
+        assert "双轨就绪" in info2["stages"][8]["detail"], info2["stages"][8]
         assert info["stages"][4]["status"] == "pending"
 
-        (root / "04_剧本" / "脚本.md").write_text("""# 短片
+        (root / LAYOUT_SHORT["script"] / "脚本.md").write_text("""# 短片
 
 ## 钩子
 她把最后一枚硬币投进了自动售货机。
@@ -1518,7 +1955,7 @@ def selftest():
 ## 评论区引导
 你最后一次投币是什么时候
 """, encoding="utf-8", newline="\n")
-        (root / "05_资产" / "硬币.png").write_bytes(b"")
+        (root / LAYOUT_SHORT["assets"] / "硬币.png").write_bytes(b"")
         info = collect(root)
         by_key = {s["key"]: s for s in info["stages"]}
         assert by_key["script"]["done"] == 1, by_key["script"]
@@ -1526,13 +1963,13 @@ def selftest():
         assert by_key["storyboard"]["done"] == 1, by_key["storyboard"]
 
         # 发布台：只有成片没有发布包 -> 不算完成
-        shots = root / "07_分镜"
+        shots = root / LAYOUT_SHORT["shots"]
         (shots / "成片" / "成片.mp4").write_bytes(b"")
         info = collect(root)
         by_key = {s["key"]: s for s in info["stages"]}
         assert by_key["post"]["done"] == 0, by_key["post"]
         assert "发布" in by_key["post"]["detail"]
-        (root / "10_发布" / "文案.md").write_text("发布", encoding="utf-8")
+        (root / LAYOUT_SHORT["publish"] / "文案.md").write_text("发布", encoding="utf-8")
         info = collect(root)
         by_key = {s["key"]: s for s in info["stages"]}
         assert by_key["post"]["done"] == 1, by_key["post"]
@@ -1544,8 +1981,8 @@ def selftest():
         assert res["ok"], json.dumps(res, ensure_ascii=False, indent=2)
 
         # 超预算口播 -> 门禁失败
-        (root / "04_剧本" / "脚本.md").write_text(
-            (root / "04_剧本" / "脚本.md").read_text(encoding="utf-8").replace("字" * 190, "字" * 400),
+        (root / LAYOUT_SHORT["script"] / "脚本.md").write_text(
+            (root / LAYOUT_SHORT["script"] / "脚本.md").read_text(encoding="utf-8").replace("字" * 190, "字" * 400),
             encoding="utf-8", newline="\n")
         res = run_check(root)
         assert not res["ok"], "超预算口播应让门禁失败"
@@ -1597,8 +2034,8 @@ def selftest():
         assert cmd_init(argparse.Namespace(root=str(root), title="影响面", episodes=1,
                                           aspect="9:16", model="seedance-2.5",
                                           form="drama", target=60)) == 0
-        (root / "05_资产" / "阿青.png").write_bytes(b"")
-        (root / "04_剧本" / "第1集" / "剧本.md").write_text(
+        (root / LAYOUT_V3["assets"] / "阿青.png").write_bytes(b"")
+        (root / LAYOUT_V3["script"] / "第1集" / "剧本.md").write_text(
             "# 第1集\n\n## 钩子\n她推开门，屋里空无一人。\n\n@阿青\n\n## 收尾\n"
             "门外传来脚步。\n", encoding="utf-8")
         ep = root / "07_分镜" / "第1集"
@@ -1659,7 +2096,7 @@ def selftest():
         assert data["chapter_count"] == 5, data["chapter_count"]
 
         # status：有产物但无审查记录 → 软提示；未分析章节 → 提示
-        (root / "05_资产" / "阿青.png").write_bytes(b"")
+        (root / LAYOUT_V3["assets"] / "阿青.png").write_bytes(b"")
         data["unread"] = [4, 5]
         data["read_range"] = "第1-3章"
         idx.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -1679,13 +2116,143 @@ def selftest():
         assert "尚无审查记录" not in buf.getvalue(), buf.getvalue()
 
         # --json 可序列化不变量：collect() 全字段必须能 json.dumps（Path 漏转即在此炸）
-        for label, proj in (("v3", root), ("v2", Path(HERE).parent / "examples" / "demo-multi-ep")):
+        for label, proj in (("v3", root), ("demo-v3", Path(HERE).parent / "examples" / "demo-v3")):
             if not proj.is_dir():
                 continue
             try:
                 json.dumps(collect(proj), ensure_ascii=False)
             except TypeError as e:
                 raise AssertionError(f"collect({label}) 结果不可 JSON 序列化：{e}") from e
+
+        # ---- 三形态（2026-12-06）----
+        # ① 复刻形态：目录结构完全不同，须被 detect_replica 认出来
+        rep = Path(tmp) / "复刻项目"
+        (rep / "00_输入").mkdir(parents=True)
+        (rep / "01_切片").mkdir()
+        (rep / "02_提示词").mkdir()
+        (rep / "03_一采").mkdir()
+        (rep / "04_审核").mkdir()
+        (rep / "06_二采" / "批次").mkdir(parents=True)
+        assert detect_replica(rep), "复刻目录应被识别"
+        # 普通七目录项目不应被误判为复刻
+        assert not detect_replica(root), "七目录项目不应被误判为复刻"
+
+        # ①b 配置优先于目录启发式（2026-12-06 修）：drama 项目里误丢进复刻标志物
+        # （00_输入/ + project.json）时，仍必须按 studio.json 的 form=drama 读十段，
+        # 不能被 detect_replica 整段改判成复刻七步视图
+        polluted = Path(tmp) / "被污染短剧"
+        cmd_init(argparse.Namespace(root=str(polluted), episodes=1, title="污染测试",
+                                    aspect="9:16", model="seedance-2.5",
+                                    form=None, target=45, novel=None))
+        assert (polluted / STUDIO_NAME).is_file()
+        (polluted / "00_输入").mkdir(exist_ok=True)
+        (polluted / "project.json").write_text("{}", encoding="utf-8")
+        assert detect_replica(polluted), "构造应满足启发式条件"
+        info_pol = collect(polluted)
+        assert info_pol["form"] == "drama", f"配置被目录启发式覆盖：{info_pol['form']}"
+        assert "stages" in info_pol and len(info_pol["stages"]) == 10, info_pol.get("form")
+        # 反过来：没有 studio.json 的纯复刻目录仍按启发式认成 replica
+        info_rep2 = collect(rep)
+        assert info_rep2["form"] == "replica", "无配置时才该走启发式"
+
+        # ② 复刻进度：空项目 → 7 步全未做
+        info_rep = collect(rep)
+        assert info_rep["form"] == "replica", info_rep["form"]
+        assert info_rep["total"] == 7, info_rep["total"]
+        assert info_rep["done"] == 0, info_rep["done"]
+        assert info_rep["next"]["key"] == "cuts", info_rep["next"]
+
+        # ③ 逐级推进：切 3 片 + 审核 + 3 份提示词 → 前两步完成
+        for i in (1, 2, 3):
+            (rep / "01_切片" / f"{i}.mp4").write_bytes(b"x")
+            (rep / "02_提示词" / f"{i}.txt").write_text("subject_definitions:\n", encoding="utf-8")
+        (rep / "01_切片" / "切片审核.html").write_text("<html></html>", encoding="utf-8")
+        info_rep = collect(rep)
+        steps = {s["key"]: s for s in info_rep["steps"]}
+        assert steps["cuts"]["done"] is True, steps["cuts"]
+        assert steps["prompts"]["done"] is True, steps["prompts"]
+        assert steps["pass1"]["done"] is False, steps["pass1"]
+        assert info_rep["next"]["key"] == "pass1", info_rep["next"]
+
+        # ④ 一采齐了但没接缝 → 卡在 assemble1（第 4 步不能跳）
+        for i in (1, 2, 3):
+            (rep / "03_一采" / f"{i}.mp4").write_bytes(b"x")
+        info_rep = collect(rep)
+        assert {s["key"]: s for s in info_rep["steps"]}["pass1"]["done"] is True
+        assert info_rep["next"]["key"] == "assemble1", info_rep["next"]
+
+        # ⑤ 接缝成片 + 双轨审核页 + status=stage1_approved → 第 4/5 步完成
+        (rep / "04_审核" / "一采成片.mp4").write_bytes(b"x")
+        (rep / "04_审核" / "双轨审核.html").write_text("<html></html>", encoding="utf-8")
+        (rep / "project.json").write_text(
+            json.dumps({"id": "abc123def", "status": "stage1_approved",
+                        "source": "原片.mp4"}, ensure_ascii=False), encoding="utf-8")
+        info_rep = collect(rep)
+        steps = {s["key"]: s for s in info_rep["steps"]}
+        assert steps["assemble1"]["done"] is True, steps["assemble1"]
+        assert steps["dualtrack"]["done"] is True, steps["dualtrack"]
+        assert info_rep["next"]["key"] == "pass2", info_rep["next"]
+
+        # ⑥ 双轨审核页在但 status 未 approve → 第 5 步不算完成（不能只靠文件在）
+        (rep / "project.json").write_text(
+            json.dumps({"id": "abc123def", "status": "stage1_running",
+                        "source": "原片.mp4"}, ensure_ascii=False), encoding="utf-8")
+        info_rep = collect(rep)
+        assert {s["key"]: s for s in info_rep["steps"]}["dualtrack"]["done"] is False, \
+            "status 未 approved 时双轨审核不应算完成"
+
+        # ⑦ 复刻 collect 结果必须可 JSON 序列化
+        try:
+            json.dumps(info_rep, ensure_ascii=False)
+        except TypeError as e:
+            raise AssertionError(f"复刻 collect 不可序列化：{e}") from e
+
+        # ⑧ init --form replica 只给引导，不建七目录
+        rep2 = Path(tmp) / "复刻引导"
+        rc = cmd_init(argparse.Namespace(root=str(rep2), title="t", episodes=1,
+                                        aspect="9:16", model="m",
+                                        form="replica", target=60, novel=""))
+        assert rc == 0, rc
+        assert not (rep2 / "02_项目文档").exists(), "replica init 不应建七目录"
+
+        # ⑨ check 对复刻项目不应给「先到分镜台」的十段提示
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_check(argparse.Namespace(root=str(rep), json=False))
+        out = buf.getvalue()
+        assert "视频复刻项目" in out, out
+        assert "分镜台" not in out, f"复刻项目不应提示分镜台：{out}"
+
+        # ⑩ 二采段数不能把 批次/二采成片.mp4 算成一段
+        for i in (1, 2, 3):
+            (rep / "06_二采" / f"{i}.mp4").write_bytes(b"x")
+        (rep / "06_二采" / "批次" / "二采成片.mp4").write_bytes(b"x")
+        info_rep = collect(rep)
+        p2 = next(s for s in info_rep["steps"] if s["key"] == "pass2")
+        assert "3 段" in p2["detail"], f"二采段数应排除成片，实际：{p2['detail']}"
+
+        # ⑪ 二采接缝两处合法位置都要认（2026-12-06 实测修）
+        #    本地 stage2-local --assemble-only 落在 06_二采/二采成片.mp4；
+        #    云端 stage2-run 落在 06_二采/批次/二采成片.mp4。原实现只认后者。
+        asm2_local = next(s for s in info_rep["steps"] if s["key"] == "assemble2")
+        assert asm2_local["done"], f"批次/ 下的成片应被认出：{asm2_local}"
+        (rep / "06_二采" / "批次" / "二采成片.mp4").unlink()
+        (rep / "06_二采" / "二采成片.mp4").write_bytes(b"x")
+        info_rep2 = collect(rep)
+        asm2_root = next(s for s in info_rep2["steps"] if s["key"] == "assemble2")
+        assert asm2_root["done"], f"根级的二采成片也要认：{asm2_root}"
+
+        # ⑫ 切镜段数以 cuts.json 为准，source24.mp4 中间片不算段
+        cj = rep / "01_切片" / "cuts.json"
+        (rep / "01_切片" / "1.mp4").write_bytes(b"x")
+        (rep / "01_切片" / "source24.mp4").write_bytes(b"x")
+        cj.write_text(json.dumps({"segments": [
+            {"label": "1", "path": str(rep / "01_切片" / "1.mp4")}]},
+            ensure_ascii=False), encoding="utf-8")
+        info_cut = collect(rep)
+        cuts_step = next(s for s in info_cut["steps"] if s["key"] == "cuts")
+        assert cuts_step["detail"].startswith("1 片"), \
+            f"cuts.json 只声明 1 段，中间片不该计数：{cuts_step['detail']}"
 
     print("studio selftest: OK（十段路由 + 七目录 + v2 布局兼容 + 单阶段跳做 + 短视频 + "
           "口播预算 + 成本视图 + 影响面 + 原著索引/审查提示）")
@@ -1704,7 +2271,8 @@ def main():
     p_init.add_argument("--aspect", default="9:16")
     p_init.add_argument("--model", default="seedance-2.5")
     p_init.add_argument("--form", choices=FORMS, default="drama",
-                        help="drama=多集短剧（默认）/ short=单条短视频")
+                        help="drama=多集短剧（默认）/ short=单条短视频 / "
+                             "replica=视频复刻（只给引导，目录由外部技能建）")
     p_init.add_argument("--target", type=float, default=60,
                         help="短片目标时长（秒），仅 --form short 使用")
     p_init.add_argument("--novel", default="",
@@ -1744,4 +2312,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

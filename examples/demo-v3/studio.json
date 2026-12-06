@@ -1,0 +1,13 @@
+{
+  "schema": 3,
+  "form": "drama",
+  "title": "演示多集项目",
+  "aspect": "9:16",
+  "model": "seedance-2.5",
+  "episodes": 1,
+  "scene_plate": null,
+  "voices": {},
+  "notes": "",
+  "created": "2026-12-06 10:01:22",
+  "layout": "v3"
+}

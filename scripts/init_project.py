@@ -31,7 +31,10 @@ from pathlib import Path
 # 七目录 + 场景板：集级子目录只在这几个阶段目录下建。
 # 2026-12-05 起用中文目录名；旧英文名由 studio.py 的 resolve_layout 兼容读取。
 TOP_DIRS = ("02_项目文档", "01_原始素材投放区", "03_故事", "04_剧本", "05_资产",
-            "06_表演", "07_分镜", "08_提示词", "09_场景板")
+            "06_表演", "07_分镜", "08_提示词", "09_场景板", "10_发布", "11_云端AI key")
+# 云端 Key 空文件（2026-12-06）：与复刻形态 08_云端AI key/ 同名，不覆盖已有内容
+CLOUD_KEY_FILES = ("api_key_RH 国内站.txt", "api_key_RH 国外站 .txt",
+                   "api_key_chenyu.txt", "api_key_zzai.txt")
 PER_EPISODE_DIRS = ("03_故事", "04_剧本", "06_表演", "07_分镜", "08_提示词")
 # 旧英文目录名，仅供 selftest 的兼容断言与老项目识别使用
 TOP_DIRS_EN = ("00_project", "00_inbox", "01_story", "02_script", "03_assets",
@@ -74,6 +77,9 @@ def init_project(root, episodes):
     for name in TOP_DIRS:
         ensure(root / name)
     ensure(root / "02_项目文档" / "history")
+    # 云端 Key 四个空文件：已存在则跳过，保护用户已填内容
+    for kname in CLOUD_KEY_FILES:
+        ensure_file(root / "11_云端AI key" / kname, "")
     for ep in range(1, episodes + 1):
         for name in PER_EPISODE_DIRS:
             ensure(root / name / f"第{ep}集")
@@ -83,9 +89,12 @@ def init_project(root, episodes):
         # 音频四轨（2026-12-06）：与视频段同序号前缀，便于逐段配对
         ensure(shots / "音频")
         ensure(shots / "音频" / "BGM")
-        # 废弃区与审核区：结构化产物必须有落点，否则规范无处执行
-        ensure(shots / "废弃")
+        # 审核 / 废弃 / 首帧 / 场景板（2026-12-06 补齐）：双轨审核页、废弃隔离区、
+        # 首帧候选、场景单必须有落点，否则规范无处执行（复刻形态有 04_审核，这里对齐）
         ensure(shots / "审核")
+        ensure(shots / "废弃")
+        ensure(shots / "首帧")
+        ensure(shots / "场景板")
         ensure_file(root / "04_剧本" / f"第{ep}集" / "剧本.md",
                     EPISODE_TEMPLATE.format(ep=ep))
         ensure_file(shots / "尾帧.md", TAIL_TEMPLATE.format(ep=ep))
@@ -106,6 +115,8 @@ def selftest():
         for name in TOP_DIRS:
             assert (root / name).is_dir(), name
         assert (root / "02_项目文档" / "history").is_dir()
+        # 10_发布 必须存在（2026-12-06 修：此前 TOP_DIRS 漏了它，短剧项目缺发布目录）
+        assert (root / "10_发布").is_dir(), "10_发布 目录未创建"
         for ep in range(1, 4):
             assert (root / "04_剧本" / f"第{ep}集" / "剧本.md").is_file()
             for name in ("03_故事", "06_表演", "08_提示词"):
@@ -113,6 +124,9 @@ def selftest():
             shots = root / "07_分镜" / f"第{ep}集"
             assert shots.is_dir() and (shots / "视频段").is_dir()
             assert (shots / "成片").is_dir()
+            # 审核/ 与 废弃/ 必须有落点（2026-12-06；双轨审核页与废弃隔离区）
+            assert (shots / "审核").is_dir(), f"第{ep}集缺 审核/"
+            assert (shots / "废弃").is_dir(), f"第{ep}集缺 废弃/"
             assert (shots / "尾帧.md").is_file()
         assert not (root / "07_分镜" / "第4集").exists(), "episodes=3 不应创建第4集"
         # 幂等：改内容后重跑，内容不被覆盖
@@ -147,4 +161,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

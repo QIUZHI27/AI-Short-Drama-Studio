@@ -15,10 +15,10 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: pip install pillow numpy python-docx
-      - name: Selftests (thirty-seven scripts)
+      - name: Selftests (thirty-nine scripts)
         run: |
           set -e
-          for s in validate_storyboard check_refs check_script init_project make_grid archive_old_docx sync_entity check_double_root check_seams fix_table_pagination qa_batch manifest trim_clips concat_clips gen_script check_scene_plates gen_scene_sheet style_code_blocks lint_prompt studio short_plan estimate_cost task_ledger impact_graph measure_ref review_check review_ledger novel_index check_skill check_contract migrate_storyboard add_toc run_trigger_eval ledger_check cleanup_guard input_freeze archive_history; do
+          for s in validate_storyboard check_refs check_script init_project make_grid archive_old_docx sync_entity check_double_root check_seams fix_table_pagination qa_batch manifest trim_clips concat_clips gen_script check_scene_plates gen_scene_sheet style_code_blocks lint_prompt studio short_plan estimate_cost task_ledger impact_graph measure_ref review_check review_ledger novel_index check_skill check_contract migrate_storyboard add_toc run_trigger_eval ledger_check cleanup_guard input_freeze archive_history dual_review migrate_short_layout; do
             echo "== $s =="
             python "scripts/$s.py" --selftest
           done
@@ -31,19 +31,19 @@ jobs:
       - name: End-to-end regression on demo project
         run: |
           set -e
-          python scripts/validate_storyboard.py "examples/demo-multi-ep/第1集/分镜/sb.json" --no-log
-          python scripts/check_refs.py examples/demo-multi-ep
-          python scripts/check_script.py examples/demo-multi-ep
-          python scripts/studio.py status examples/demo-multi-ep
-          python scripts/studio.py status examples/demo-multi-ep --json
-          python scripts/studio.py check examples/demo-multi-ep
-          python scripts/studio.py check examples/demo-multi-ep --json
+          python scripts/validate_storyboard.py "examples/demo-v3/07_分镜/第1集/sb.json" --no-log
+          python scripts/check_refs.py examples/demo-v3
+          python scripts/check_script.py examples/demo-v3
+          python scripts/studio.py status examples/demo-v3
+          python scripts/studio.py status examples/demo-v3 --json
+          python scripts/studio.py check examples/demo-v3
+          python scripts/studio.py check examples/demo-v3 --json
       - name: Storyboard migration round-trip (C11 coverage)
         run: |
           set -e
           tmp=$(mktemp -d)
           mkdir -p "$tmp/第1集/分镜"
-          cp "examples/demo-multi-ep/第1集/分镜/sb.json" "$tmp/第1集/分镜/sb.json"
+          cp "examples/demo-v3/07_分镜/第1集/sb.json" "$tmp/第1集/分镜/sb.json"
           printf '# 第1集\n\n## 场景 1｜测试\n\n内容内容内容\n' > "$tmp/第1集/剧本.md"
           # 迁移前：无 scene_id -> C11 应给 WARN（exit 0）
           python scripts/validate_storyboard.py "$tmp/第1集/分镜/sb.json" \

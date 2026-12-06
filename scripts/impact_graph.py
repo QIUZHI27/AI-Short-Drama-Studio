@@ -148,8 +148,12 @@ def collect_assets(root: Path):
         d = root / "素材"
     if not d.is_dir():
         return out
+    # 递归扫子目录（2026-12-06 修）：资产库分类后只扫一层会漏掉 角色/场景/ 里的图
     for f in sorted(d.iterdir()):
         if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
+            out.setdefault(f.stem, str(f.relative_to(root)).replace(os.sep, "/"))
+    for f in sorted(d.rglob("*")):
+        if f.is_file() and f.suffix.lower() in IMAGE_EXTS and f.parent != d:
             out.setdefault(f.stem, str(f.relative_to(root)).replace(os.sep, "/"))
     return out
 
@@ -359,8 +363,11 @@ def selftest():
         assert "final_needs_recut" in res_sc
         # 3 断链入 orphans，不报错
         assert data["orphans"] == [], data["orphans"]
+        # ensure_ascii=False 必须写：默认 True 会把中文写成 unicode 转义序列，
+        # 逐字扫描的正则就匹配不到 @刀疤，自检会假阴（2026-12-06 修）
         (ep / "分镜" / "sb2.json").write_text(json.dumps({"shots": [
-            {"shot_number": "组09", "prompt_text": "全景，@刀疤 入画。"}]}),
+            {"shot_number": "组09", "prompt_text": "全景，@刀疤 入画。"}]},
+            ensure_ascii=False),
             encoding="utf-8")
         data2 = build(root)
         assert data2["orphans"] == ["@刀疤"], data2["orphans"]

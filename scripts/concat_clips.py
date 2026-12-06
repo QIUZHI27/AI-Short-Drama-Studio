@@ -130,8 +130,11 @@ def default_out(d: Path):
     也认 trim_clips.py 的输出目录（视频段/裁切_5s），因为常见顺序是先裁整拍再
     对裁切目录拼接——不回溯的话成片会落在裁切子目录里，偏离工位结构。
 
-    成片不覆盖（2026-12-06）：已存在 _v001/_v002 时自动取下一号，与「段版本
-    不覆盖」一致——重拼一次旧成片必须留得住。
+    短视频形态（2026-12-06 补）：没有 第N集 子目录，视频段的父目录就是 07_分镜/。
+    此时成片落同级的 成片/，命名用 本片_成片_vNNN.mp4——此前会退回 d/成片.mp4，
+    落到 07_分镜/视频段/ 里面，与「成片只在 成片/」的约定冲突。
+
+    成片不覆盖：已存在 _v001/_v002 时自动取下一号，与「段版本不覆盖」一致。
     """
     vs = d.parent if d.name == "裁切_5s" else d
     if vs.name == "视频段":
@@ -141,6 +144,10 @@ def default_out(d: Path):
         if re.match(r"^第\d+集$", ep.name):
             final_dir = ep / "成片"
             return final_dir / f"{ep.name}_成片_{next_ver(final_dir, ep.name)}.mp4"
+        # 短视频形态：07_分镜/视频段 → 07_分镜/成片/本片_成片_vNNN.mp4
+        if re.match(r"^\d{2}_分镜$", ep.name) or ep.name == "分镜":
+            final_dir = ep / "成片"
+            return final_dir / f"本片_成片_{next_ver(final_dir, '本片')}.mp4"
     return d / "成片.mp4"
 
 
@@ -154,6 +161,29 @@ def next_ver(final_dir: Path, stem: str):
             if m:
                 mx = max(mx, int(m.group(1)))
     return f"v{mx + 1:03d}"
+
+
+def ledger_counts(d: Path):
+    """返回 (账本声明段数, 已 adopted 段数)；无账本返回 (0, 0)。"""
+    vs = d.parent if d.name == "裁切_5s" else d
+    ep = vs.parent
+    for cand in (ep / "_ledger.json", ep.parent / "_ledger.json", d / "_ledger.json"):
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return 0, 0
+        if data.get("kind") != "episode_ledger":
+            return 0, 0
+        total = adopted = 0
+        for ep_obj in data.get("episodes") or []:
+            for sh in ep_obj.get("shots") or []:
+                total += 1
+                if sh.get("adopted"):
+                    adopted += 1
+        return total, adopted
+    return 0, 0
 
 
 def ledger_gate(d: Path):
@@ -218,6 +248,8 @@ def run(args):
     if adopted_names is not None:
         picked = [f for f in files if f.name in adopted_names]
         missing = [f.name for f in files if f.name not in adopted_names]
+        # 缺口检测：账本声明了几段、实际采用几段
+        total_declared, adopted_count = ledger_counts(d)
         print(f"账本门禁：已采用 {len(picked)} 段"
               + (f"，跳过 {len(missing)} 段（{('、'.join(missing[:5]))}"
                  + ("…" if len(missing) > 5 else "") + "）" if missing else ""))
@@ -228,7 +260,22 @@ def run(args):
             print("  先审核并登记 adopted，或用 --ignore-ledger 强制按目录拼接。")
             if not getattr(args, "ignore_ledger", False):
                 return 3
+        # 部分采用：默认拒绝产半成品（2026-12-06）。缺段成片会被误当完整交付。
+        if (total_declared and len(picked) < total_declared
+                and not getattr(args, "allow_partial", False)
+                and not getattr(args, "ignore_ledger", False)):
+            print(f"\n拒绝拼接：账本声明 {total_declared} 段，仅 {len(picked)} 段已采用。")
+            print("  缺段成片会被当成完整交付，这是半成品风险。三种处置：")
+            print("  ① 先把剩余段审核通过并登记 adopted（首选）；")
+            print("  ② 确认就要这一段样片 → 加 --allow-partial（产物名带 _partial 后缀）；")
+            print("  ③ 只想看参数是否一致 → 不加 --apply（干跑不发文件）。")
+            return 3
         files = picked
+        # 允许部分：产物名带 _partial，避免被误当完整交付
+        if getattr(args, "allow_partial", False) and total_declared and len(picked) < total_declared:
+            if not args.out:
+                out = out.with_name(out.stem + "_partial" + out.suffix)
+            print(f"⚠ 部分拼接：{len(picked)}/{total_declared} 段，产物标记 _partial")
         infos = [probe(f) for f in files]
         if any(i is None for i in infos):
             print("!! 采用的段里有无法读取的视频，先确认文件完好")
@@ -393,9 +440,27 @@ def selftest():
         names, err = ledger_gate(ep / "分镜" / "视频段")
         assert names == {"段02_v001.mp4"}, f"adopted 集合错：{names}"
         assert err and "段1" in err, f"应报段1未采用：{err}"
+
+        # ④ 短视频形态（2026-12-06 实测补）：无 第N集 子目录时成片应落 07_分镜/成片/
+        short = tmp / "短项目" / "07_分镜"
+        (short / "视频段").mkdir(parents=True)
+        (short / "成片").mkdir(parents=True)
+        got = default_out(short / "视频段")
+        assert got == short / "成片" / "本片_成片_v001.mp4", \
+            f"短视频形态成片路径错，落到了 {got}"
+        # 且不能落进 视频段/ 内部
+        assert got.parent.name == "成片", f"成片不应落在 {got.parent.name}/ 下"
+
+        # ⑤ ledger_counts：声明总数 vs 已采用数（部分拼接拒绝的依据）
+        total, adopted_n = ledger_counts(ep / "分镜" / "视频段")
+        assert (total, adopted_n) == (2, 1), f"计数错：{total}/{adopted_n}"
+        # 无账本目录应返回 0/0
+        assert ledger_counts(tmp / "随手目录") == (0, 0), "无账本应为 0/0"
+
         assert default_out(tmp / "随手目录") == tmp / "随手目录" / "成片.mp4", "非工位目录应落本地"
 
-        print("selftest PASS（自然排序 + 切点导出 + 异参数拒绝与重编码统一 + 输出路径推断）")
+        print("selftest PASS（自然排序 + 切点导出 + 异参数拒绝与重编码统一 + "
+              "输出路径推断 + 短视频形态 + 账本计数）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -412,6 +477,8 @@ def main():
     ap.add_argument("--apply", action="store_true", help="执行拼接（默认只干跑）")
     ap.add_argument("--ignore-ledger", action="store_true",
                     help="忽略账本 adopted 门禁，按目录全部拼接（调试用，正式交付别开）")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="允许部分采用就出片（产物名带 _partial，防止误当完整版）")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:

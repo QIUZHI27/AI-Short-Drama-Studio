@@ -168,6 +168,7 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     if "--selftest" in sys.argv:
         sys.exit(selftest())
     if len(sys.argv) != 2:
