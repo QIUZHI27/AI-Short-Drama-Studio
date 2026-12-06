@@ -65,9 +65,9 @@ metadata:
 **判定顺序**：先看是否点名阶段（单阶段/修订优先）→ 再看是否指定权威输入（接力）→ 都不是才走全流程。
 **核心边界**：一次只执行一个阶段；未经用户明确要求与确认，不改其他阶段已定内容；缺资料只问最小项，不补造整套上游。
 
-**选形态**：一次交付一条且总时长 ≤60 秒 → 短视频（`studio.py init <目录> --form short --target 60`，末段名为发布台）；多集、角色延续、集间衔接 → 短剧（默认）。两种目录兼容，短片起手后续扩系列不用搬家。短视频的时长预算、三档节奏、Hook 六分类、发布包见 `references/short-video-studio.md`。
+**选形态**：一次交付一条且总时长 ≤60 秒 → 短视频（`studio.py init <目录> --form short --target 60`，独立 6 目录，末段名为发布台）；多集、角色延续、集间衔接 → 短剧（默认 11 目录）；手上已有真人/成片、要换人或复刻运镜 → 视频复刻（外部技能七步）。**三套目录零重名**，脚本凭顶层目录名判形态；短视频扩成系列要新建短剧项目并搬内容，不能原地升级。短视频的时长预算、三档节奏、Hook 六分类、发布包见 `references/short-video-studio.md`。
 
-## 触发示例（72 类话术，命中即可直接开工）
+## 触发示例（命中即可直接开工）
 
 | 用户话术示例 | 落点 |
 |---|---|
@@ -84,7 +84,7 @@ metadata:
 | 「只做分镜，别管前面那些」 | 单阶段模式 → 08 |
 | 「只写这三条视频的提示词，我素材都有」 | 单阶段模式 → 08（06 已有资产时） |
 | 「以我上传的最终剧本和角色卡为准」 | 接力模式，登记权威输入后从 06 进 |
-| 「回到剧本段修第 8 场，先不要重做下游」 | 修订模式，旧版移 `00_project/history/` |
+| 「回到剧本段修第 8 场，先不要重做下游」 | 修订模式，旧版移 `02_项目文档/history/` |
 | 「帮我把这个剧本做成漫剧分镜」 | 06 → 08（技法 A） |
 | 「只有一段剧情梗概，快速出一条动态漫片段」 | 08（技法 B） |
 | 「人物参考图被人脸审核拦了，怎么绕」 | 06（审核规避五法） |
@@ -144,6 +144,27 @@ metadata:
 | 「这一版剧本该按什么标准审」 | `references/review-rubric.md` + `scripts/review_check.py` |
 | 「这部长篇小说怎么切成 24 集」 | `scripts/novel_index.py candidates`（只给章节区间） |
 | 「这批片子我看过了，帮我记录验收」 | `scripts/review_ledger.py mark`（视觉验收账本） |
+| 「我要做一部多集短剧，角色要跨集延续」 | **短剧形态** → `studio.py init <目录> --episodes N`（11 目录 + 第N集/） |
+| 「就做一条 60 秒以内的短视频，单条交付」 | **短视频形态** → `studio.py init <目录> --form short --target 60`（独立 6 目录） |
+| 「把这条视频里的人换成我的人物，运镜保留」 | **视频复刻形态** → 外部技能七步（下节「复刻入口」） |
+| 「旧短视频项目想用新骨架」 | `scripts/migrate_short_layout.py <目录> --apply` |
+
+### 复刻入口（本仓不执行，只识别）
+
+按顺序走外部技能，本仓用 `studio.py status <目录>` 看七步进度：
+
+| 步 | 做什么 | 命令 |
+|---|---|---|
+| 1 | 切镜 | `shot_cut.py analyze --video <源片> --out <项目>/01_切片` |
+| 2a | 角色映射（**必须问用户**「哪张图换画面里谁」） | `swap_project.py mapping --project <目录> --file <映射.json> --user-confirmation "<用户原话>"` |
+| 2b | 六段式英文提示词 | `swap_project.py prompt --project <目录> --clip N --file <稿.txt> --references 1 --notes "..."` |
+| 3 | 一采 | `swap_project.py run --project <目录>` |
+| 4 | 一采接缝 | `swap_project.py stage1-assemble --project <目录> --apply` |
+| 5 | 双轨审核（整片 + 逐片） | 看 `04_审核/双轨审核.html`，然后 `swap_project.py review --clips N --decision approve` |
+| 6 | 二采 | `swap_project.py stage2-local --project <目录> --apply` |
+| 7 | 二采接缝 | `swap_project.py stage2-local --project <目录> --assemble-only` |
+
+**第 2a 步与第 5 步的确认不能代劳**：映射确认与审核结论必须来自用户。
 
 ## 01 概念锚定
 
