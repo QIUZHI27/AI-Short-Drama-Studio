@@ -1,16 +1,16 @@
 {
   "name": "ai-short-drama-studio-marketplace",
   "owner": {
-    "name": "ADC1920"
+    "name": "QIUZHI27"
   },
   "metadata": {
-    "description": "AI 短剧与短视频工作室技能（十段弹性路由 · Seedance 出片）",
-    "version": "3.1.0"
+    "description": "AI 短剧 / 短视频 / 视频复刻工作室技能（三形态独立骨架 · 十段弹性路由 · 双轨审核）",
+    "version": "4.0.0"
   },
   "plugins": [
     {
       "name": "ai-short-drama-studio",
-      "description": "AI 短剧/短视频工作室：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，十段可单独进入；28+ 个门禁脚本全带 selftest，成本/影响面/接缝/覆盖率有量化落点",
+      "description": "AI 短剧/短视频/视频复刻工作室：三种形态各自独立骨架（短剧 11 目录 / 短视频 6 目录 / 复刻九目录，零重名靠目录名判形态），十段弹性路由可从任意阶段进入，09 段双轨审核；39 个门禁脚本全带 selftest，成本/影响面/接缝/账本可量化",
       "source": "./",
       "strict": false,
       "skills": [

@@ -20,7 +20,7 @@ pwsh -NoProfile -Command "Rename-Item -LiteralPath '<工作区父目录>\Al-shor
 
 目录名 `Al-short-play-video-creation` 里是 **`Al`（大写 A 加小写 l）**，不是 `AI`。这个拼写错误存在已久，改名为 `AI-Short-Drama-Studio` 时会一并纠正。
 
-改完后仓库本身无需任何调整——`.git` 随目录移动，remote 已指向新仓库地址 `https://github.com/ADC1920/AI-Short-Drama-Studio.git`。
+改完后仓库本身无需任何调整——`.git` 随目录移动，remote 已指向新仓库地址 `https://github.com/QIUZHI27/AI-Short-Drama-Studio.git`。
 
 验证：
 

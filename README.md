@@ -1,6 +1,6 @@
 # AI 短剧 / 短视频工作室
 
-[![selftest](https://github.com/ADC1920/AI-Short-Drama-Studio/actions/workflows/selftest.yml/badge.svg)](https://github.com/ADC1920/AI-Short-Drama-Studio/actions/workflows/selftest.yml)
+[![selftest](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml/badge.svg)](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml)
 
 一个 Agent Skill：把剧本做成片，也把别人的片拆成规格。
 
@@ -107,7 +107,7 @@ python scripts/impact_graph.py query <目录> --asset @顾寒              # 改
 目录名必须与技能 `name` 一致（`ai-short-drama-studio`）：
 
 ```bash
-git clone https://github.com/ADC1920/AI-Short-Drama-Studio.git ~/.agents/skills/ai-short-drama-studio
+git clone https://github.com/QIUZHI27/AI-Short-Drama-Studio.git ~/.agents/skills/ai-short-drama-studio
 ```
 
 Windows PowerShell 用 `$env:USERPROFILE\.agents\skills\ai-short-drama-studio`。也可克隆到任意位置再复制进技能扫描目录（`~/.agents/skills/`、`~/.claude/skills/`）。技能本体无运行时依赖；脚本按需另装（见「依赖」）。
