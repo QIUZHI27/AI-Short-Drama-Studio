@@ -6,7 +6,7 @@
 |---|---|---|
 | 来源 | 技能本体，随 SKILL.md 发布 | 真实生产线上沉淀的工具 |
 | 定位 | 通用能力，覆盖十段路由 | 具体工艺线的机检与生成 |
-| 形态 | 34 个脚本，`--json` + 退出码契约 | 20 个脚本，`--selftest` + 干跑默认 |
+| 形态 | 34 个脚本，`--json` + 退出码契约 | 21 个脚本，`--selftest` + 干跑默认 |
 | 集成 | `studio.py check` 串联 | 独立调用，不依赖技能本体 |
 
 ## 命名规则（重要）
@@ -66,6 +66,40 @@ python tools/rv_compile.py <产物目录> --apply         # 编译
 | `biz_style_code_blocks.py` | docx 代码块底纹／左边框／防跨页 |
 | `fit_table_columns.py` | docx 表格列宽按内容重排 |
 | `biz_check_double_root.py` | 技能双根核对与补链 |
+
+### 三、MiniMax H3 Director 出片（`stitch_director.py`，2026-12-08 新增）
+
+| 脚本 | 用途 |
+|---|---|
+| `stitch_director.py` | segments 模式段目录 → 自动拼整片（视频零重编码 + 音轨从源片配回） |
+
+**为什么需要它**：H3 Director 的 `exportMode` 有两个值，各有硬伤。
+
+- `all`（默认）：收尾时 `torch.cat` 把整条时间线并成一个 float32 张量，内存 = `总帧数 × 高 × 宽 × 3 × 4B`。1920×1088×4880 帧 = **113.9 GiB**，47 GiB 机器必崩，且崩在**全部段渲染完成之后**（`alloc_cpu.cpp:117`）。
+- `segments`：每段编码成 `output/minimax_seg_export/<时间戳>/seg_NNNN.mp4`，不拼全时间线，但 `SaveVideo` 拿不到整片（`combined` 只给最后一段）。
+
+本脚本补的就是 segments 之后缺的那一环。
+
+```bash
+# 拼最新一次 run（音轨必须指定源片才能精确对齐）
+python tools/stitch_director.py --audio <源片.mp4>
+
+# 守着目录，段齐了自动拼
+python tools/stitch_director.py --watch --expect 41 --audio <源片.mp4>
+
+python tools/stitch_director.py --check-only   # 只校验段完整性/参数一致性
+python tools/stitch_director.py --selftest     # 5 项自检
+```
+
+拼接口径（与项目一采/二采 assemble 同源）：concat demuxer 只拼视频（`-c:v copy`）→ **拼前剥掉每段音轨** → 音轨从源片一次性配回（`apad+atrim` 对齐总帧时长）。
+
+**三个实测踩过的坑**（都已写进脚本断言）：
+
+1. **不剥音轨会在每个接缝留空档**：段容器时长 3.0000s 而视频流只有 2.9608s（音轨更长），concat 按容器时长累加，每段多约 39ms，41 段累积约 1.6s 卡顿且每处接缝丢 1 帧时间。剥掉音轨后 188 个帧间隔实测全部 41.7ms。
+2. **不能拼各段音轨**：每段 AAC 有 23.2ms priming，41 段漂移约 950ms。`ffmpeg-skill` 的 `join.py --copy` 会主动拒绝这种输入（报 `join_copy_mismatch`），判断是对的。
+3. **不能用 `-shortest`**：音轨短于视频时会砍掉视频帧（实测 189→185）。改用 `apad,atrim` 精确拉到视频长度。
+
+`--audio` 不给时退化为拼各段音轨（内容正确但音画渐进错位），并在 stderr 明确警告。
 
 ## 视频复刻：不在本目录
 
