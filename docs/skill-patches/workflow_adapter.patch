@@ -1,0 +1,23 @@
+--- a/workflow_adapter.py	2026-12-09 22:31:10.906225400 +0800
++++ b/workflow_adapter.py	2026-12-09 22:31:10.927225300 +0800
+@@ -35,7 +35,7 @@
+     return {"class_type": class_type, "_meta": {"title": title}, "inputs": inputs}
+ 
+ 
+-def compile_graph(assets, source_name, reference_names, prompt, ratio, seed, filename_prefix, previous_name=None, has_audio=True):
++def compile_graph(assets, source_name, reference_names, prompt, ratio, seed, filename_prefix, previous_name=None, has_audio=True, pins=None):
+     assets = Path(assets)
+     graph = json.loads((assets / "first-pass.api.json").read_text(encoding="utf-8"))
+     profile = json.loads((assets / "workflow-profile.json").read_text(encoding="utf-8"))
+@@ -44,7 +44,10 @@
+     width, height = dimensions(ratio, profile["megapixels"])
+     graph["16"]["inputs"].update(video=source_name, force_rate=24, skip_first_frames=0, frame_load_cap=0, select_every_nth=1)
+     graph["21"]["inputs"]["value"] = prompt
+-    graph["20"]["inputs"]["value"] = ""
++    # pins: one output frame per reference image, e.g. "1, 1, 1, 1". Empty keeps the
++    # references as appearance-only. Pinning all references to frame 1 keeps the
++    # four-view sheet from bleeding into the opening frames of a wide shot.
++    graph["20"]["inputs"]["value"] = str(pins) if pins else ""
+     graph["22"]["inputs"].update(aspect_ratio=min(ASPECTS, key=lambda key: abs(math.log(ASPECTS[key] / ratio))), megapixels=profile["megapixels"], multiple=32)
+     # Fixed combo ratios cannot express arbitrary source ratios. Use the same area formula at its actual ratio.
+     # The input video is letterboxed to these dimensions, so ImageScale never stretches/crops the source.

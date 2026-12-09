@@ -1,0 +1,94 @@
+--- a/swap_project.py	2026-12-09 22:31:10.905226600 +0800
++++ b/swap_project.py	2026-12-09 22:31:10.926224700 +0800
+@@ -417,7 +417,7 @@
+         raise ValueError("Picture 编号必须匹配本片段实际连续输入的参考图编号。")
+ 
+ 
+-def register_prompt(state, project, label, text_path, references, notes):
++def register_prompt(state, project, label, text_path, references, notes, pins=None):
+     segment = selected(state, label)
+     require_cut_review(state)
+     if not notes.strip():
+@@ -435,26 +435,31 @@
+     history.write_text(text, encoding="utf-8")
+     destination = Path(project) / "02_提示词" / (label + ".txt")
+     destination.write_text(text, encoding="utf-8")
+-    segment["prompt"] = {"path": str(destination.resolve()), "version_path": str(history.resolve()),
+-                         "sha256": sha256(destination), "revision": revision, "reference_indices": references,
+-                         "mapping_sha256": state["mapping_sha256"], "semantics_checked": True,
+-                         "semantic_notes": notes, "context_seconds": segment["context_frames"] / FPS}
++    record = {"path": str(destination.resolve()), "version_path": str(history.resolve()),
++              "sha256": sha256(destination), "revision": revision, "reference_indices": references,
++              "mapping_sha256": state["mapping_sha256"], "semantics_checked": True,
++              "semantic_notes": notes, "context_seconds": segment["context_frames"] / FPS}
++    if pins:
++        # One output frame per reference image; keeps the reference sheet from
++        # bleeding into a wide opening shot.
++        record["pins"] = str(pins)
++    segment["prompt"] = record
+     segment["status"] = "ready"
+     return segment
+ 
+ 
+-def set_prompt(project, label, text_path, references, notes):
++def set_prompt(project, label, text_path, references, notes, pins=None):
+     with locked(project):
+         state = load(project)
+         segment = selected(state, label)
+         if segment["attempt"] or segment["versions"]:
+             raise ValueError("已有生成记录，请使用 revise 保留审核意见并处理续跑依赖。")
+-        register_prompt(state, project, label, text_path, references, notes)
++        register_prompt(state, project, label, text_path, references, notes, pins)
+         state["status"] = "ready" if all(s["prompt"] for s in state["segments"]) else "awaiting_prompts"
+         save(project, state)
+ 
+ 
+-def revise(project, label, feedback, text_path=None, references=None, notes=None, reset_uploads=False, *, descendants=None):
++def revise(project, label, feedback, text_path=None, references=None, notes=None, reset_uploads=False, *, descendants=None, pins=None):
+     with locked(project):
+         state = load(project)
+         segment = selected(state, label)
+@@ -470,7 +475,7 @@
+             raise ValueError(f"{label} 的新版本会影响已生成的后续段 {', '.join(downstream)}。先询问用户，再用 --descendants rerun 或 hold 记录选择。")
+         if text_path:
+             references = references or segment["prompt"]["reference_indices"]
+-            register_prompt(state, project, label, text_path, references, notes or feedback)
++            register_prompt(state, project, label, text_path, references, notes or feedback, pins)
+         invalidated = []
+         for item in affected:
+             holding = item is not segment and descendants == "hold"
+@@ -680,9 +685,11 @@
+                 parent_sha = current["sha256"]
+             version = max(segment.get("attempt_counter", 0), max((v["version"] for v in segment["versions"]), default=0)) + 1
+             seed = int(digest([state["id"], segment["label"], version])[:13], 16)
++            # pins comes from the per-segment prompt record; absent means appearance-only.
++            pins = segment["prompt"].get("pins")
+             graph, canvas = compile_graph(assets, video_name, refs, Path(segment["prompt"]["path"]).read_text(encoding="utf-8"),
+                 state["source_info"]["display_ratio"], seed, f"AutoSwap/{state['id']}/{segment['label']}/v{version:03}", previous_name,
+-                state["source_info"]["has_audio"])
++                state["source_info"]["has_audio"], pins)
+             if mirror:
+                 graph = client.adapt(graph, "63")
+             compiled = Path(project) / "05_任务记录" / f"{segment['label']}.v{version:03}.api.json"
+@@ -820,6 +827,7 @@
+         entry.add_argument("--file", required=action == "prompt")
+         entry.add_argument("--references", type=int, nargs="+")
+         entry.add_argument("--notes", required=action == "prompt")
++        entry.add_argument("--pins", help="钉帧：每张参考图一个输出帧号，如 '1, 1, 1, 1'；留空仅作外观参考")
+         if action == "revise":
+             entry.add_argument("--feedback", required=True)
+             entry.add_argument("--reset-uploads", action="store_true")
+@@ -887,11 +895,11 @@
+         accept_cuts(args.project, args.notes, user_confirmation=args.user_confirmation)
+         result = {"status": load(args.project)["status"]}
+     elif args.action == "prompt":
+-        set_prompt(args.project, args.clip, args.file, args.references or [], args.notes)
++        set_prompt(args.project, args.clip, args.file, args.references or [], args.notes, getattr(args, "pins", None))
+         result = {"clip": args.clip, "status": "ready"}
+     elif args.action == "revise":
+         result = {"invalidated": revise(args.project, args.clip, args.feedback, args.file, args.references, args.notes, args.reset_uploads,
+-                                         descendants=args.descendants)}
++                                         descendants=args.descendants, pins=getattr(args, "pins", None))}
+     elif args.action == "tick":
+         result = tick(args.project)
+     elif args.action == "run":
