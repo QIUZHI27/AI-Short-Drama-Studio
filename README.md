@@ -1,40 +1,62 @@
-# AI 短剧 / 短视频工作室
+# AI 短剧 · 短视频 · 视频复刻工作室
 
-[![selftest](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml/badge.svg)](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml)
+[![selftest](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml/badge.svg)](https://github.com/QIUZHI27/AI-Short-Drama-Studio/actions/workflows/selftest.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-一个 Agent Skill：把剧本做成片，也把别人的片拆成规格。
+用自然语言告诉 Agent 想做什么。工作室结合需求和已有作品目录，推荐制作形态、当前阶段和对应技能。可以从小说改编开始，也可以只改一场戏、写一组分镜，或从原片拆出可复用的镜头规格。
 
-- **正着做** — 想法 / 梗概 / 剧本 / 小说 → 概念、剧本、资产、分镜、提示词、出片、发布。十个阶段各自独立，从任意一段进入。
-- **反着拆** — 一条视频 → 逐镜规格 + 可复用提示词。四段流水线：切分 / 取证 / 理解 / 契约。
+[快速开始](#快速开始) · [需求分流](#需求分流) · [项目目录](#项目目录) · [十段路由](#十段路由) · [复刻七步](#复刻七步) · [自检](#自检)
 
-两条链路互补：拆出规格，再做成自己的片。
-
----
-
-## 项目内 Agent 入口
-
-项目技能位于 .agents/skills/studio-router/，通过 AGENTS.md 指向本仓工作室。无需更新用户目录的其他技能。以下命令只读，原话作为单独参数传入。
-
-    python scripts/studio.py route "这本小说改成24集，每集45秒" --root "作品/星河"
-    python scripts/studio.py route "不要复刻，写一条30秒口播"
-    python scripts/studio.py route "照原片复刻，只写提示词"
-    python scripts/studio.py route "回到第1集第2场改台词" --root examples/demo-v3
-
-返回 JSON。route 给出形态、阶段和技能，已有作品返回 status 参数列表，新作品按需提供 init_if_requested。skip 跳过制作。clarify 返回退出码 2 并说明缺项或冲突。Agent 根据上下文复核，按实际需求执行下一步。规则匹配无法覆盖所有自然语言。回归测试用 python -m unittest discover -s tests。
-
-换人复刻由 viggle-first-pass-automation 的 swap_project.py init 建档，需原片和 1–6 张参考图。确认映射后 mapping → cut，用户核对后 accept-cuts。独立切镜调用 shot-cut-calibrator，复刻提示词调用 viggle-remake-prompt。studio.py init --form replica 仅展示帮助。
-
-## 三种形态
-
-说需求就行，不用手动选形态——已有项目优先读 studio.json，缺配置时按目录识别，三套骨架零重名。
-
-| 形态 | 骨架 | 说哪些话会触发 |
+| 想做什么 | 可以直接这样说 | 工作室如何处理 |
 |---|---|---|
-| **短剧**（默认） | 11 目录 + `第N集/`，逐集解锁 | 「做一部多集短剧，角色要跨集延续」<br>「这本小说改成 24 集」<br>「回到第 3 集第 8 场改，别重做下游」 |
-| **短视频** | 独立 6 目录，单条 ≤60s | 「就做一条 60 秒以内的短视频」<br>「写一条带钩子的竖屏短片脚本」<br>「短视频拍完还要准备什么才能发」 |
-| **视频复刻** | 九目录（`00_输入` … `08_云端AI key`） | 「把这条视频里的人换成我的人物，运镜保留」<br>「照这条片子复刻一版」 |
+| **短剧** | 这本小说改成 24 集，每集 45 秒。 | 按集组织剧本、表演、分镜和出片。每集再短也按多集项目处理。 |
+| **短视频** | 参考原片的节奏，不要复刻，只写一条 30 秒口播。 | 按单条 ≤60 秒安排脚本与时长预算，分镜和提示词写进脚本。 |
+| **视频复刻** | 把原片里的人换成我的角色，运镜保留。 | 定位换人技能，核对原片与参考图，按七步跟踪进度。 |
 
-### 骨架对照
+## 快速开始
+
+在项目根目录使用 Python 运行下面的命令。示例使用 Python 3.12，只读取仓库自带的演示项目，无需模型或 API Key。
+
+```bash
+git clone https://github.com/QIUZHI27/AI-Short-Drama-Studio.git
+cd AI-Short-Drama-Studio
+python scripts/studio.py route "回到第1集第2场改台词" --root examples/demo-v3
+python scripts/studio.py status examples/demo-v3 --json
+```
+
+第一条 Python 命令应返回 `form=drama`、`mode=revise` 和 `stage=script`。第二条扫描实际文件，列出十个阶段的进度和建议下一步。
+
+**在 Codex 项目中使用**　打开仓库根目录。[AGENTS.md](AGENTS.md) 指向项目技能 [studio-router](.agents/skills/studio-router/SKILL.md)，由它读取[工作室技能](SKILL.md)并按需调用脚本。续作时告诉 Agent 作品目录，或从当前对话中沿用已确认的路径。
+
+**作为独立技能安装**　将仓库克隆到宿主扫描的技能目录，文件夹名使用 `ai-short-drama-studio`。例如在支持 `~/.agents/skills/` 的环境中运行以下命令。
+
+```bash
+git clone https://github.com/QIUZHI27/AI-Short-Drama-Studio.git "$HOME/.agents/skills/ai-short-drama-studio"
+```
+
+独立安装后从技能目录运行示例。视频处理依赖见[依赖](#依赖)，人物替换另需[复刻执行器](#复刻七步)。
+
+## 需求分流
+
+`route` 只读分析用户原话。新需求可省略 `--root`，续作时传入作品目录。以下示例不会创建目录、修改剧本或提交生成任务。
+
+```bash
+python scripts/studio.py route "小说改成24集，每集45秒" --root "作品/星河"
+python scripts/studio.py route "不要复刻，只写一条30秒口播"
+python scripts/studio.py route "照原片复刻，只写提示词"
+python scripts/studio.py route "只做分镜"
+```
+
+| JSON 中的 `action` | 退出码 | Agent 下一步 |
+|---|---:|---|
+| `route` | 0 | 核对 `form`、`stage` 和 `skill`。续作先执行 `status` 参数列表。仅在需要新建作品时使用 `init_if_requested`。 |
+| `clarify` | 2 | 按 `reason` 补问缺项或核对冲突。例如只说“只做分镜”且没有作品上下文时，需要先确认形态。 |
+| `skip` | 0 | 跳过制作流程，处理安装、代码维护等其他需求。 |
+
+分流使用规则匹配。Agent 还需结合上下文判断材料是参考还是交付目标，并在调用后核对退出码和产物。完整案例见[路由回归测试](tests/test_route.py)。
+
+## 项目目录
+
+短剧有 11 个顶层目录，短视频有 6 个。复刻项目由外部技能管理，以下列出主要工作目录。
 
 ```
 短剧（11 目录）                          短视频（6 目录）
@@ -49,7 +71,7 @@
 00_输入/ 01_切片/ 02_提示词/ 03_一采/ 04_审核/ 05_任务记录/ 06_二采/ 07_人物替换/ 08_云端AI key/
 ```
 
-形态判别顺序：`00_输入`+`project.json` → 复刻；`03_脚本`+`04_分镜` → 短视频；`03_故事` 或 `04_剧本` → 短剧。
+已有项目优先读取 `studio.json`。缺少配置时，按目录识别形态。`00_输入` 配合 `project.json` 或 `01_切片` → 复刻；`03_脚本`+`04_分镜` → 短视频；`03_故事` 或 `04_剧本` → 短剧。
 
 短视频扩成系列要新建短剧项目搬内容，不能原地升级——这是完全隔离的代价。旧短视频项目跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架（移动非删除、逐条哈希对账、幂等、冲突停手）。
 
@@ -85,20 +107,23 @@ Key 文件：短剧 `11_云端AI key/` 与短视频 `06_云端AI key/` 各建四
 
 ## 复刻七步
 
-复刻不在本仓执行：切镜归 `shot-cut-calibrator`、一采/二采归 `viggle-first-pass-automation`、提示词归 `viggle-remake-prompt`。本仓只提供 `studio.py status` 的七步进度识别。
+本仓提供需求分流和 `studio.py status` 七步进度视图。执行器需单独安装。`studio.py init --form replica` 只显示引导，不会创建换人项目。
 
-| 步 | 做什么 | 命令 |
+- **只拆镜头**，调用 `shot-cut-calibrator` 的 `shot_cut.py analyze`。
+- **只写复刻提示词**，读取 `viggle-remake-prompt`，根据原片或已切好的片段编写提示词。
+- **完整换人项目**，使用 `viggle-first-pass-automation` 的 `swap_project.py`。先用 `init` 登记源视频和 1–6 张参考图，向用户核实每张图替换谁，再用 `mapping` 记录确认。已有项目先用 `status` 恢复进度。
+
+| 步骤 | 工作内容 | 对应操作 |
 |---|---|---|
-| 1 | 切镜 | `shot_cut.py analyze --video <源片> --out <项目>/01_切片` |
-| 2a | 角色映射（**必须问用户**「哪张图换画面里谁」） | `swap_project.py mapping ... --user-confirmation "<用户原话>"` |
-| 2b | 六段式英文提示词 | `swap_project.py prompt --clip N --file <稿> --references 1` |
-| 3 | 一采 | `swap_project.py run --project <目录>` |
-| 4 | 一采接缝 | `swap_project.py stage1-assemble --project <目录> --apply` |
-| 5 | 双轨审核（整片 + 逐片） | 看 `04_审核/双轨审核.html`，再 `swap_project.py review --decision approve` |
-| 6 | 二采 | `swap_project.py stage2-local --project <目录> --apply` |
-| 7 | 二采接缝 | `swap_project.py stage2-local --project <目录> --assemble-only` |
+| 1 | 切镜 | 映射完成后运行 `cut`。用户核对切片预览后，用 `accept-cuts` 登记确认。 |
+| 2 | 提示词 | 用 `viggle-remake-prompt` 逐段编写，再用 `prompt` 登记。 |
+| 3 | 一采 | 确认生成范围与费用后，用 `run` 生成第一轮片段。 |
+| 4 | 一采接缝 | 用 `stage1-assemble` 拼接整片。 |
+| 5 | 双轨审核 | 查看 `04_审核/双轨审核.html` 中的整片与逐段素材，用 `review` 记录真实结论。 |
+| 6 | 二采 | 对审核通过的片段执行第二轮处理，本地入口为 `stage2-local`。 |
+| 7 | 二采接缝 | 用 `stage2-local --assemble-only` 组装成片。 |
 
-**第 2a 步与第 5 步的确认不能代劳**：映射确认与审核结论必须来自用户。
+本表列出外部子命令。具体参数以已安装执行器的 `--help` 为准。角色映射、切片确认和审核结论均需来自用户。生成预览页不代表审核通过。
 
 ## 常用命令
 
@@ -114,20 +139,6 @@ python scripts/impact_graph.py query <目录> --asset @顾寒              # 改
 ```
 
 完整命令见各脚本头部 docstring，全部支持 `--selftest`。所有 `--json` 输出强制 UTF-8，Windows 下可直接管道解析。
-
-## 安装
-
-目录名必须与技能 `name` 一致（`ai-short-drama-studio`）：
-
-```bash
-git clone https://github.com/QIUZHI27/AI-Short-Drama-Studio.git ~/.agents/skills/ai-short-drama-studio
-```
-
-Windows PowerShell 用 `$env:USERPROFILE\.agents\skills\ai-short-drama-studio`。也可克隆到任意位置再复制进技能扫描目录（`~/.agents/skills/`、`~/.claude/skills/`）。技能本体无运行时依赖；脚本按需另装（见「依赖」）。
-
-装好后说「从零开始做一部短剧」或「只做这三条的分镜」即可。
-
----
 
 ## 反着拆：四段流水线
 
@@ -153,12 +164,15 @@ python tools/rv_compile.py <产物目录> --check
 ## 仓库结构
 
 ```
+AGENTS.md            项目级 Agent 入口
+.agents/skills/      studio-router 项目技能
+tests/               自然语言分流与项目续作测试
 SKILL.md             技能本体（十段路由 + 三形态 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）
 scripts/             39 个脚本，全部带 --selftest
-tools/               20 个生产线工具（rv_* 反推 / biz_* 工艺线），非技能本体
+tools/               21 个 Python 文件（rv_* 反推 / biz_* 工艺线），非技能本体
 workflows/           4 个 ComfyUI 工作流副本 + 出处与模型依赖（只读，非执行器）
-examples/            demo-v3（七目录布局示例）
+examples/            demo-v3（短剧示例）
 ```
 
 `scripts/` 与 `tools/` 是两套东西：前者随技能发布、覆盖十段；后者是真实产线沉淀，独立调用。同名脚本实现不同（如 `check_script.py` 查剧本、`biz_check_script.py` 查分镜脚本句法），`biz_` 前缀即此意。
@@ -177,10 +191,14 @@ pip install scenedetect                 # rv_* 默认切点引擎（未装可用
 ## 自检
 
 ```bash
-for s in scripts/*.py; do python "$s" --selftest || echo "FAIL $s"; done
+python -m unittest discover -s tests
+python scripts/check_skill.py
+python scripts/run_trigger_eval.py
+python scripts/check_contract.py
+python scripts/studio.py check examples/demo-v3
 ```
 
-CI 在推送到 main 和 PR 时跑六步：39 脚本 selftest / 技能体检 / 触发评测 / CLI 契约 / 示例端到端 / 分镜迁移往返。
+[持续集成](.github/workflows/selftest.yml) 在推送到 main 和提交 PR 时运行 39 个脚本自检、路由回归、技能体检、离线触发话术检查、CLI 契约检查、示例项目验证和分镜迁移往返测试。离线触发检查只验证话术与技能描述的一致性，实际选技还取决于宿主和模型。
 
 ## 许可证
 
