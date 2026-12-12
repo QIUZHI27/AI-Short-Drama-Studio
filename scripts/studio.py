@@ -360,9 +360,11 @@ def load_config(root: Path):
     f = root / STUDIO_NAME
     if f.is_file():
         try:
-            cfg.update(json.loads(f.read_text(encoding="utf-8")))
+            cfg.update(json.loads(f.read_text(encoding="utf-8-sig")))
         except (json.JSONDecodeError, OSError) as e:
             print(f"警告：{STUDIO_NAME} 无法解析（{e}），按默认配置继续")
+    if not f.is_file():
+        cfg["form"] = detect_form_by_dirs(root) or "drama"
     if not cfg.get("title"):
         cfg["title"] = root.name
     return cfg
@@ -543,7 +545,9 @@ def collect_replica(root: Path):
     # source24.mp4（24fps 规范化中间片）与 *.npy 分析文件，直接 glob("*.mp4") 会把
     # 中间片算成一段（实测出现「2 段」但只切出 1 段）。
     cut_files = []
-    cuts_json = cuts_dir / "cuts.json"
+    cuts_json = root / "分析" / "剪切" / "cuts.json"
+    if not cuts_json.is_file():
+        cuts_json = cuts_dir / "cuts.json"
     if cuts_json.is_file():
         try:
             cut_files = [Path(s["path"]) for s in
@@ -554,7 +558,7 @@ def collect_replica(root: Path):
     if not cut_files and cuts_dir.is_dir():
         # 无 cuts.json 时退回扫 *.mp4，但仍排除规范化中间片
         cut_files = [p for p in cuts_dir.glob("*.mp4") if p.name != "source24.mp4"]
-    cuts_ok = bool(meta.get("cuts_reviewed")) or (cuts_dir / "切片审核.html").is_file()
+    cuts_ok = meta.get("cuts_reviewed") is True
 
     pr_dir = root / REPLICA_DIRS["prompts"]
     pr_files = [p for p in pr_dir.glob("*.txt")] if pr_dir.is_dir() else []
@@ -634,19 +638,8 @@ def detect_form_by_dirs(root: Path):
 
 def collect(root: Path):
     cfg = load_config(root)
-    has_cfg = (root / STUDIO_NAME).is_file()
     form = cfg.get("form") or "drama"
-    # 形态判定优先级（2026-12-06 完全隔离后）：
-    #   ① 无配置 → 完全靠目录名判（新增，短视频有独立骨架后可行）
-    #   ② 有配置 → studio.json 的 form 最高
-    #   ③ 两者都判不出短剧时，才用 detect_replica 兜底（复刻目录由外部技能建，常无配置）
-    if not has_cfg:
-        by_dir = detect_form_by_dirs(root)
-        if by_dir:
-            form = by_dir
     if form == "replica":
-        return collect_replica(root)
-    if not has_cfg and form != "short" and detect_replica(root):
         return collect_replica(root)
     names = STAGE_NAMES[form]
     paths = layout_paths(root, cfg)
@@ -1487,6 +1480,136 @@ def ensure_cloud_keys(root: Path, dirname=None):
     return created_dir, n
 
 
+def project_form(root):
+    """分流与写盘前检查。不把空目录或损坏配置当作短剧。"""
+    if root.exists() and not root.is_dir():
+        raise ValueError("作品路径必须是目录")
+    disk = detect_form_by_dirs(root)
+    config = root / STUDIO_NAME
+    if is_short_layout(root) and (detect_replica(root) or (root / LAYOUT_V3["script"]).is_dir()):
+        raise ValueError("目录中混有多种作品骨架，请先核对作品路径")
+    if not config.is_file():
+        if disk:
+            return disk
+        if episode_dirs(root) or any((root / layout["script"]).is_dir()
+                                     for layout in (LAYOUT_V3_EN, LAYOUT_V3_CN_DUP00, LAYOUT_V3_CN_PLAIN)):
+            return "drama"
+        return None
+    try:
+        cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("请先修复 studio.json") from exc
+    if not isinstance(cfg, dict) or cfg.get("form", "drama") not in FORMS:
+        raise ValueError("studio.json 的形态无效")
+    form = cfg.get("form", "drama")
+    if (is_short_layout(root) and form != "short") or (disk == "replica" and form != disk):
+        raise ValueError("配置与项目目录不一致，请核对作品路径")
+    return form
+
+
+def route_request(request, root=None):
+    """只给出调用目标，写盘、确认和生成由 Agent 按任务范围处理。"""
+    def ask(reason):
+        return {"action": "clarify", "reason": reason}
+
+    try:
+        existing = project_form(root) if root else None
+    except ValueError as exc:
+        return ask(str(exc))
+    text = re.sub(r"\s+", "", request.lower())
+    if not text:
+        return ask("需要制作或修改什么？")
+    if re.search(r"安装|部署|修复代码|优化.{0,8}(?:路由|触发)|怎么使用|有什么区别|如何安装|写.{0,5}单元测试", text):
+        return {"action": "skip", "reason": "工具维护或咨询"}
+    text = re.sub(r"(?:不要|不用|不做|不必|别|无需|不是|不)(?:做|走|用|再|要)?(?:视频复刻|复刻|换人|短剧|短视频|多集|重做下游|出片|生成)", "", text)
+    duration = re.search(r"(\d+(?:\.\d+)?)(秒|分钟|seconds?|sec|s\b)", text)
+    seconds = float(duration[1]) * (60 if duration[2] == "分钟" else 1) if duration else None
+    episodes = re.search(r"(?<!第)(?<!\d)(\d+)集", text)
+    serial = re.search(r"多集|跨集|分集|第[零一二三四五六七八九十百两\d]+集|[两二三四五六七八九十百\d]+集|连续剧|扩成系列|shortdrama|\d+episodes?", text)
+    replica = re.search(r"复刻|切镜|拆镜|换人|换角|换脸|人物替换|角色替换|换成我的|保留.{0,5}运镜|运镜保留|一采|二采|viggle|remake|replace.{0,10}(actor|person)", text)
+    short = re.search(r"短视频|口播|短片|单条|一条(?!分镜|提示词)|发布台|shortvideo|reel", text)
+    drama = re.search(r"短剧|漫剧|动态漫|剧集", text)
+    if not existing and not replica and not serial and not drama and not re.search(
+            r"视频|口播|短片|发布台|脚本|竖屏|广告|分镜|提示词|剧本|角色卡|切镜|拍片|出片|第\d+场|shortvideo|reel", text):
+        return {"action": "skip", "reason": "无工作室制作意图"}
+    if replica and re.search(r"复刻.{0,5}(菜谱|食谱|网页|网站|界面|代码)|球赛换人|比赛换人", text) and not re.search("视频|镜头|原片", text):
+        return {"action": "skip", "reason": "非视频复刻"}
+    if not existing and re.search("继续|恢复|接着", text) and re.search("一采|二采|换人|复刻", text):
+        return ask("请指定已有复刻项目目录，以便恢复台账。")
+    if replica and serial:
+        return ask("要按原片复刻，还是制作连续剧集？请分别指定作品目录。")
+    if existing and not (serial or replica or drama or re.search("短视频|短片|扩成系列", text)):
+        intent = existing
+    elif replica:
+        intent = "replica"
+    elif serial:
+        intent = "drama"
+    elif drama and not re.search("一条|单条|短视频", text):
+        intent = "drama"
+    elif short or (seconds is not None and re.search(r"视频|脚本|广告|竖屏", text)):
+        intent = "short"
+    else:
+        intent = None
+    if intent == "short" and seconds is not None and not 0 < seconds <= 60:
+        return ask("单条短视频须在 60 秒内，是否调整时长或改为分集？")
+    if intent == "drama" and episodes and int(episodes[1]) < 1:
+        return ask("请核对总集数。")
+    if existing and intent and intent != existing:
+        return ask(f"当前为 {existing}，需求指向 {intent}，请指定新的作品目录或澄清本次范围。")
+    form = intent or existing
+    if not form:
+        if re.search(r"分镜|提示词|剧本|脚本|视频|角色卡|切镜|短剧|拍片|出片|第\d+场", text):
+            return ask("这是多集短剧、单条短视频，还是基于原片复刻？也可指定已有作品目录。")
+        return {"action": "skip", "reason": "无工作室制作意图"}
+    result = {"action": "route", "form": form, "existing": bool(existing),
+              "skill": "ai-short-drama-studio"}
+    if existing:
+        result["status"] = [sys.executable, str(HERE / "studio.py"), "status", str(root), "--json"]
+    if form == "replica":
+        if (re.search(r"(?:只|仅).{0,4}(切镜|切片|拆镜)", text)
+                or (not existing and re.search("切镜|拆镜", text) and not re.search("复刻|换人|替换|一采|二采", text))):
+            result.update(skill="shot-cut-calibrator", stage="cuts", entry="shot_cut.py analyze")
+        elif re.search(r"(?:只|仅).{0,5}提示词", text):
+            result.update(skill="viggle-remake-prompt", stage="prompts", entry="SKILL.md")
+        else:
+            result.update(skill="viggle-first-pass-automation",
+                          stage="resume" if existing else "init",
+                          entry="swap_project.py status" if existing else "swap_project.py init",
+                          required=[] if existing else ["源视频", "1–6 张替换参考图"])
+        skill = result["skill"]
+        base = Path.home() / ".agents" / "skills" / skill
+        target = base / "SKILL.md" if result["entry"] == "SKILL.md" else base / "scripts" / result["entry"].split()[0]
+        if target.is_file():
+            result["executor"] = str(target)
+        else:
+            result["dependency"] = f"请从当前技能目录定位 {skill}，未安装时停止并报告"
+        return result
+    stages = (("storyboard", "分镜|提示词|storyboard"), ("post", "发布|封面|后期|字幕"),
+              ("performance", "表演|走位"), ("assets", "素材|资产|场景板"),
+              ("treatment", "分场|大纲"), ("characters", "角色卡|角色设定"),
+              ("world", "世界观"), ("script", "脚本|剧本|口播|第.{1,4}场"),
+              ("video", "出片|生成视频"), ("concept", "概念|梗概"))
+    scope = re.split(r"只做|只写|仅做|仅写|为准[，,]?", text)[-1] or text
+    result["stage"] = next((k for k, pattern in stages if re.search(pattern, scope)),
+                           "resume" if existing else "concept")
+    result["mode"] = ("revise" if re.search(r"回到|修改|改稿|重写|场改", text)
+                      else "single" if re.search(r"只|仅", text)
+                      else "handoff" if re.search(r"上传|为准|已有", text)
+                      else "full" if re.search(r"全流程|从零|从头", text) else "single")
+    if result["mode"] == "full":
+        result["stage"] = "concept"
+    if not existing and root and form == "drama" and serial and not episodes:
+        result["before_init"] = "新建前核实总集数，单阶段交付无需建项目"
+    elif not existing and root:
+        argv = [sys.executable, str(HERE / "studio.py"), "init", str(root), "--form", form]
+        if form == "short" and seconds:
+            argv += ["--target", str(seconds)]
+        if form == "drama" and episodes:
+            argv += ["--episodes", episodes[1]]
+        result["init_if_requested"] = argv
+    return result
+
+
 def init_replica_hint(root: Path):
     """复刻项目不由本仓 init：目录属外部技能，这里只做引导，不建空骨架。
 
@@ -1497,8 +1620,8 @@ def init_replica_hint(root: Path):
     print()
     print("复刻项目的目录与账本由外部技能建立，本仓只做治理层识别（status/看板）。")
     print("正确入口：")
-    print("  1. 切镜    shot-cut-calibrator  → shot_cut.py analyze/regroup/sheet")
-    print("  2. 一采    viggle-first-pass-automation → swap_project.py init")
+    print("  1. 换人建档 viggle-first-pass-automation → swap_project.py init --project <目录> --video <源片> --references <参考图>")
+    print("  2. 确认映射后 mapping → cut → 用户确认后 accept-cuts；仅拆镜用 shot-cut-calibrator")
     print("  3. 提示词  viggle-remake-prompt  → 六段式英文")
     print()
     print("init 完成后，用本脚本查看七步进度：")
@@ -1517,6 +1640,17 @@ def cmd_init(args):
     if form == "replica":
         return init_replica_hint(root)
 
+    try:
+        existing = project_form(root)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if existing and existing != form:
+        print(f"已有 {existing} 项目，禁止混建 {form}，请另选新目录", file=sys.stderr)
+        return 2
+    if args.episodes < 1 or (form == "short" and (args.episodes != 1 or not 0 < args.target <= 60)):
+        print("集数须为正，短视频只允许单条且目标时长须在 (0,60] 秒内", file=sys.stderr)
+        return 2
     cfg_file = root / STUDIO_NAME
     already = cfg_file.is_file()
     root.mkdir(parents=True, exist_ok=True)
@@ -2169,7 +2303,10 @@ def selftest():
         (rep / "01_切片" / "切片审核.html").write_text("<html></html>", encoding="utf-8")
         info_rep = collect(rep)
         steps = {s["key"]: s for s in info_rep["steps"]}
-        assert steps["cuts"]["done"] is True, steps["cuts"]
+        assert not steps["cuts"]["done"], "审核页不能代替确认"
+        (rep / "project.json").write_text('{"cuts_reviewed":true}', encoding="utf-8")
+        info_rep = collect(rep)
+        assert info_rep["steps"][0]["done"]
         assert steps["prompts"]["done"] is True, steps["prompts"]
         assert steps["pass1"]["done"] is False, steps["pass1"]
         assert info_rep["next"]["key"] == "pass1", info_rep["next"]
@@ -2185,7 +2322,7 @@ def selftest():
         (rep / "04_审核" / "一采成片.mp4").write_bytes(b"x")
         (rep / "04_审核" / "双轨审核.html").write_text("<html></html>", encoding="utf-8")
         (rep / "project.json").write_text(
-            json.dumps({"id": "abc123def", "status": "stage1_approved",
+            json.dumps({"id": "abc123def", "cuts_reviewed": True, "status": "stage1_approved",
                         "source": "原片.mp4"}, ensure_ascii=False), encoding="utf-8")
         info_rep = collect(rep)
         steps = {s["key"]: s for s in info_rep["steps"]}
@@ -2264,6 +2401,10 @@ def main():
     ap.add_argument("--selftest", action="store_true", help="自检")
     sub = ap.add_subparsers(dest="cmd")
 
+    route = sub.add_parser("route", help="按需求和已有项目只读分流，返回 JSON")
+    route.add_argument("request")
+    route.add_argument("--root", type=Path, help="实际作品目录，勿传技能仓库")
+    route.add_argument("--json", action="store_true", help="默认即为 JSON")
     p_init = sub.add_parser("init", help="初始化工作室项目")
     p_init.add_argument("root")
     p_init.add_argument("--title", default="")
@@ -2278,7 +2419,7 @@ def main():
     p_init.add_argument("--novel", default="",
                         help="原著 txt 路径：初始化时顺带建结构索引（_novel/index.json）")
 
-    p_status = sub.add_parser("status", help="查看五工位进度与当前焦点工位")
+    p_status = sub.add_parser("status", help="查看制作进度与当前阶段")
     p_status.add_argument("root")
     p_status.add_argument("--json", action="store_true")
     p_status.add_argument("--impact", default="",
@@ -2297,6 +2438,10 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         sys.exit(selftest())
+    if args.cmd == "route":
+        result = route_request(args.request, args.root)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result["action"] in ("route", "skip") else 2)
     if args.cmd == "init":
         sys.exit(cmd_init(args))
     if args.cmd == "status":

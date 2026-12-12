@@ -22,6 +22,8 @@ jobs:
             echo "== $s =="
             python "scripts/$s.py" --selftest
           done
+      - name: Studio routing regression
+        run: python -m unittest discover -s tests
       - name: Skill self-check (front-matter / refs / index / TOC)
         run: python scripts/check_skill.py
       - name: "Trigger eval (offline - description vs trigger table)"

@@ -11,9 +11,22 @@
 
 ---
 
+## 项目内 Agent 入口
+
+项目技能位于 .agents/skills/studio-router/，通过 AGENTS.md 指向本仓工作室。无需更新用户目录的其他技能。以下命令只读，原话作为单独参数传入。
+
+    python scripts/studio.py route "这本小说改成24集，每集45秒" --root "作品/星河"
+    python scripts/studio.py route "不要复刻，写一条30秒口播"
+    python scripts/studio.py route "照原片复刻，只写提示词"
+    python scripts/studio.py route "回到第1集第2场改台词" --root examples/demo-v3
+
+返回 JSON。route 给出形态、阶段和技能，已有作品返回 status 参数列表，新作品按需提供 init_if_requested。skip 跳过制作。clarify 返回退出码 2 并说明缺项或冲突。Agent 根据上下文复核，按实际需求执行下一步。规则匹配无法覆盖所有自然语言。回归测试用 python -m unittest discover -s tests。
+
+换人复刻由 viggle-first-pass-automation 的 swap_project.py init 建档，需原片和 1–6 张参考图。确认映射后 mapping → cut，用户核对后 accept-cuts。独立切镜调用 shot-cut-calibrator，复刻提示词调用 viggle-remake-prompt。studio.py init --form replica 仅展示帮助。
+
 ## 三种形态
 
-说需求就行，不用手动选形态——脚本靠顶层目录名自己认，三套骨架零重名。
+说需求就行，不用手动选形态——已有项目优先读 studio.json，缺配置时按目录识别，三套骨架零重名。
 
 | 形态 | 骨架 | 说哪些话会触发 |
 |---|---|---|

@@ -1,12 +1,14 @@
 ---
 name: ai-short-drama-studio
-description: "AI 短剧与短视频工作室（双形态·十段弹性路由）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。用于 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (dual form, ten-stage elastic routing): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
+description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
   version: 4.0.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
+
+先从技能根运行 `python scripts/studio.py route "用户原话" [--root "作品目录"]`（方括号表示可选）。只读分流，结合上下文核实目标。明确的需求直接调用，信息冲突只问决定形态的最小问题。skip 跳过工作室，clarify 不建目录。已有项目先执行返回的 status，再按点名阶段或 next 续作。只有用户需要新建作品时才执行 init_if_requested，核对集数和时长，勿在技能根建作品。只交文稿可直接读对应工艺并交付。复刻读取返回技能的 SKILL.md，调用实际执行器，缺依赖明确报告。不得把路由结果或引导当作执行成功，按退出码和实际产物核验。
 
 把剧本、梗概或一个选题做成可执行的 AI 视频。**三种形态**（`studio.json` 的 `form` 字段）：
 
@@ -18,7 +20,7 @@ metadata:
 
 三种形态的边界：
 
-- **怎么选**：一次交付多集且角色延续 → 短剧；单条 ≤60 秒 → 短视频。**目录名完全不同**（2026-12-06 起），短剧 11 目录见「项目层」节，短视频 6 目录见上表。脚本仅凭顶层目录名即可判形态（`detect_form_by_dirs`），不再依赖 `studio.json` 的 `form` 字段。
+- **怎么选**：一次交付多集且角色延续 → 短剧；单条 ≤60 秒 → 短视频。**目录名完全不同**（2026-12-06 起），短剧 11 目录见「项目层」节，短视频 6 目录见上表。脚本仅凭顶层目录名即可判形态（`detect_form_by_dirs`），已有 studio.json 时优先读配置，冲突先核对。
 - 短视频想扩成系列：跑 `studio.py init` 新建短剧项目，把 6 目录内容按对照搬过去（脚本 → `04_剧本/第1集/剧本.md`，素材 → `05_资产/`，分镜 → `07_分镜/第1集/`）。**不再「原地升级」**——完全隔离的代价就是扩系列要换骨架。
 - 短视频 6 目录里没有「故事/表演/场景板/提示词」独立层：概念与角色写进 `02_项目/`，表演并进 `03_脚本/`，提示词直接写在脚本的分镜表里。
 - 旧短视频项目（共用七目录名）跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架；移动非删除、旧目录落 `_迁移备份-<时间戳>/`、文件数与哈希逐条对账。不迁也能继续读（`form=short` + 旧布局兼容），但「完全隔离」只对新骨架成立。
@@ -155,16 +157,18 @@ metadata:
 
 | 步 | 做什么 | 命令 |
 |---|---|---|
-| 1 | 切镜 | `shot_cut.py analyze --video <源片> --out <项目>/01_切片` |
-| 2a | 角色映射（**必须问用户**「哪张图换画面里谁」） | `swap_project.py mapping --project <目录> --file <映射.json> --user-confirmation "<用户原话>"` |
-| 2b | 六段式英文提示词 | `swap_project.py prompt --project <目录> --clip N --file <稿.txt> --references 1 --notes "..."` |
+| 仅拆镜 | 不开换人项目 | `shot_cut.py analyze --video <源片> --out <项目>/01_切片` |
+| 0 | 换人建档 | `swap_project.py init --project <目录> --video <源片> --references <1至6张参考图>` |
+| 1a | 角色映射（**必须问用户**「哪张图换画面里谁」） | `swap_project.py mapping --project <目录> --file <映射.json> --user-confirmation "<用户原话>"` |
+| 1b | 切镜并让用户确认预览 | `swap_project.py cut --project <目录>` → 确认后 accept-cuts |
+| 2 | 六段式英文提示词 | `swap_project.py prompt --project <目录> --clip N --file <稿.txt> --references 1 --notes "..."` |
 | 3 | 一采 | `swap_project.py run --project <目录>` |
 | 4 | 一采接缝 | `swap_project.py stage1-assemble --project <目录> --apply` |
 | 5 | 双轨审核（整片 + 逐片） | 看 `04_审核/双轨审核.html`，然后 `swap_project.py review --clips N --decision approve` |
 | 6 | 二采 | `swap_project.py stage2-local --project <目录> --apply` |
 | 7 | 二采接缝 | `swap_project.py stage2-local --project <目录> --assemble-only` |
 
-**第 2a 步与第 5 步的确认不能代劳**：映射确认与审核结论必须来自用户。
+**第 1a、1b 步与第 5 步的确认不能代劳**：映射确认与审核结论必须来自用户。
 
 ## 01 概念锚定
 
@@ -483,17 +487,3 @@ metadata:
 ## 更新记录
 
 **当前版本 4.0.0**（版本号权威=front-matter 的 `metadata.version`）。完整版本史见 [`docs/CHANGELOG-skill.md`](docs/CHANGELOG-skill.md)。
-
-v3.1.0（2026-11-26）改的是「agent 怎么可靠调用这台机器」，不改工艺：
-
-- 修三个实测缺陷：`status --json` 因 `Path` 未转字符串而崩溃；`check_scene_plates` / `gen_scene_sheet` 无参时 exit 0 假绿（现在 exit 2，两处都加了断言守卫）；`gen_scene_sheet` 入口裸调 `main()` 吞掉退出码。
-- 退出码契约化：新增 [`references/cli-contract.md`](references/cli-contract.md)——0/1/2/3/4 各表示什么、agent 各该做什么；点明 `3` 的三处不同含义（其中 `task_ledger` 那处盲目重试会重复计费）。
-- `--json` 覆盖全部门禁：`validate_storyboard` / `check_script` / `check_refs` / `lint_prompt` 四个核心门禁补齐，统一输出 `{ok, findings[{level,rule,file,line,msg,fix}], summary}`；`studio.py check --json` 把子脚本 findings 透传上来，agent 直读不必再解析中文散文。
-- 分镜契约新增 `scene_id` 与 **C11 场景覆盖对账**：剧本有 10 场而分镜只做 6 场时，过去全机检照样全绿；现在判 FAIL 并列出漏了哪几场。老分镜无此字段时降级为 WARN 不阻断。
-- 新增 [`scripts/migrate_storyboard.py`](scripts/migrate_storyboard.py)：老分镜补 `scene_id`，显式 `--segments` 或 `--infer` 均分（均分是猜测，脚本会写明）；默认干跑、`--apply` 自动备份。
-- 新增 [`scripts/check_skill.py`](scripts/check_skill.py)：第一个查「技能本体」而非「项目产物」的脚本——front-matter 白名单、孤儿引用、脚本索引覆盖、死链、长文 TOC，`--json` 机读。
-- `version` 从 front-matter 顶层移入 `metadata`：官方 `quick_validate.py` 的白名单不含顶层 `version`，原写法会被判不合格；移入后合规且版本仍可机读。
-- 20 个 >100 行 reference 补顶部目录（[`scripts/add_toc.py`](scripts/add_toc.py) 幂等生成）；`agent-prompt.md` 豁免——它整篇是待复制的提示词正文，加目录会污染提示词。
-- 更新记录从 SKILL.md 迁至 `docs/CHANGELOG-skill.md`：该节原占 SKILL.md 39.9% 字符（17,997 / 45,066），是纯史料，不该每次加载都读。
-
-依据：[`docs/agent-interface-survey-2026-11.md`](docs/agent-interface-survey-2026-11.md)（本仓 32 脚本实测 + 官方 `anthropics/skills` 规范逐条比对 + 四个高星同类仓库源码深读）。
