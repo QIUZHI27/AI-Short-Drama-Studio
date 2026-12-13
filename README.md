@@ -25,7 +25,7 @@ python scripts/studio.py status examples/demo-v3 --json
 
 第一条 Python 命令应返回 `form=drama`、`mode=revise` 和 `stage=script`。第二条扫描实际文件，列出十个阶段的进度和建议下一步。
 
-**在 Codex 项目中使用**　打开仓库根目录。[AGENTS.md](AGENTS.md) 指向项目技能 [studio-router](.agents/skills/studio-router/SKILL.md)，由它读取[工作室技能](SKILL.md)并按需调用脚本。续作时告诉 Agent 作品目录，或从当前对话中沿用已确认的路径。
+**在 Codex 项目中使用**　打开仓库根目录。[AGENTS.md](AGENTS.md) 直接指向唯一内置技能 [ai-short-drama-studio](SKILL.md)，由工作室识别需求并按需调用脚本。续作时告诉 Agent 作品目录，或从当前对话中沿用已确认的路径。
 
 **作为独立技能安装**　将仓库克隆到宿主扫描的技能目录，文件夹名使用 `ai-short-drama-studio`。例如在支持 `~/.agents/skills/` 的环境中运行以下命令。
 
@@ -165,7 +165,6 @@ python tools/rv_compile.py <产物目录> --check
 
 ```
 AGENTS.md            项目级 Agent 入口
-.agents/skills/      studio-router 项目技能
 tests/               自然语言分流与项目续作测试
 SKILL.md             技能本体（十段路由 + 三形态 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）

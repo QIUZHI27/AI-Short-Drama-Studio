@@ -1,6 +1,6 @@
 ---
 name: ai-short-drama-studio
-description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
+description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
   version: 4.0.0
@@ -8,7 +8,15 @@ metadata:
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
 
-先从技能根运行 `python scripts/studio.py route "用户原话" [--root "作品目录"]`（方括号表示可选）。只读分流，结合上下文核实目标。明确的需求直接调用，信息冲突只问决定形态的最小问题。skip 跳过工作室，clarify 不建目录。已有项目先执行返回的 status，再按点名阶段或 next 续作。只有用户需要新建作品时才执行 init_if_requested，核对集数和时长，勿在技能根建作品。只交文稿可直接读对应工艺并交付。复刻读取返回技能的 SKILL.md，调用实际执行器，缺依赖明确报告。不得把路由结果或引导当作执行成功，按退出码和实际产物核验。
+## 需求分流与执行
+
+以本文件所在目录为技能根。在本仓工作时使用本仓脚本，避免调用全局旧版工作室。安装、代码维护和普通问答无需启动制作。
+
+1. **识别需求**。从技能根运行只读命令 `python scripts/studio.py route "用户原话"`。已有作品时追加 `--root "作品目录"`，沿用对话中已确认的真实路径。结合本轮目标、否定语句与历史确认核对结果。用户明确指定的阶段优先于自动推荐，上传的剧本可作为输入，仅借鉴参考片不等于复刻。
+2. **核对范围**。返回 `skip` 时跳过工作室，返回 `clarify` 时不建目录、不启动制作。只追问影响形态、交付范围或执行的缺项。已有项目与新目标形态冲突时分开目录，保留原项目。
+3. **执行制作**。需求明确就直接做，只加载当前阶段所需资料。续作先执行返回的 `status`，复用已有产物，按点名阶段或 `next` 继续。仅在用户需要新建作品时核实集数、时长并执行 `init_if_requested`，勿在技能根建作品。单项文稿直接按对应工艺交付。
+4. **调用复刻技能**。读取返回的 `skill` 对应的外部 SKILL.md 并调用执行器。换人依次建档、确认映射、切镜、审核，不代填用户确认。仅拆镜或仅写提示词可直接进入对应技能，遵守该阶段前置条件。
+5. **核验交付**。核对退出码、项目形态与实际产物。缺少工具或输入时明确说明。不得将路由结果、计划或预览当作完成验收。未获授权不提交付费生成。
 
 把剧本、梗概或一个选题做成可执行的 AI 视频。**三种形态**（`studio.json` 的 `form` 字段）：
 
