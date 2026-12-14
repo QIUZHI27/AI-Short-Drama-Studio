@@ -28,7 +28,7 @@
 判读要点：
 
 - **`2` 不是「检查失败」**，是「这次根本没检查成」。把它当 `1` 处理会导致 agent 反复改一个没问题的产物。
-- **`3` 一定不能盲目重试**。三处 `3` 各有不同前置条件，见[第六节](#六已知的语义特殊性)。
+- **`3` 一定不能盲目重试**。各命令的 `3` 有不同前置条件，见[第六节](#六已知的语义特殊性)。
 - **无参数调用返回 `2`** 是正确行为。若某脚本无参返回 `0`，那是缺陷（历史上 `check_scene_plates.py` 与 `gen_scene_sheet.py` 曾如此，v3.1.0 已修并加 selftest 守卫）。
 
 ## 二、两种输出格式
@@ -136,7 +136,7 @@ elif rc in (0, 1):
 | `lint_prompt.py` | 有 | `L*` | 提示词空词、运镜歧义 |
 | `check_scene_plates.py` | 有 | — | 场景板字段与跨文件引用 |
 | `review_check.py` | 有 | — | 审查记录格式是否空壳 |
-| `manifest.py verify` | 有 | — | 相邻段同源核对 + 提示词哈希 |
+| `manifest.py verify` | 有 | `manifest` | 相邻段同源核对 + 提示词哈希 |
 | `check_seams.py` | 有 | — | 接缝 SSIM 量化 |
 | `qa_batch.py` | 有 | — | 接缝 + 同源一次性验收 |
 | `check_skill.py` | 有 | `K*` | 技能本体规范体检 |
@@ -176,23 +176,31 @@ elif rc in (0, 1):
 
 ## 六、已知的语义特殊性
 
-### 退出码 `3` 的三处不同含义
+### 退出码 `3` 的不同含义
 
 | 位置 | 语义 | 正确动作 |
 |---|---|---|
 | `task_ledger.py submit` | 该镜已有运行中任务，拒绝重复提交 | **不要重试**（会重复计费）。先 `result` 或 `cancel`，确需重提加 `--force` |
+| `task_ledger.py result/cancel` | 该镜已结束，拒绝重复回执和重复记账 | 先核对最近一次提交。未提交的镜号返回 2 |
 | `novel_index.py candidates` | 内部断言失败（输出混入创作词） | 属内部错误，上报不重试 |
 | `concat_clips.py` | 待拼接段的参数与基准不一致，拒绝拼接 | **不要重试**。先统一生成参数重出该段，或加 `--reencode-mismatch` |
 
 **共同点**：`3` 永不表示「临时故障，等等再试」。按可重试处理 `task_ledger` 那处会造成重复扣费。
 
-### 退出码 `4`（仅 `concat_clips.py`）
+### 退出码 `4`
 
-重编码失败 / 拼接失败 / 成片不可读。属环境或输入问题，需人工介入。
+拼接失败、写锁等待超时或账本写入异常时，先检查输入和磁盘，再核对实际记录。不要自动重提付费任务。
 
-### argparse 子命令型脚本无参返回 `0`
+### 子命令、并发和数据一致性
 
-`impact_graph` / `novel_index` / `task_ledger` / `measure_ref` / `manifest` 是子命令结构，无参时 argparse 打印 usage 并 exit 0。**agent 调用这些脚本必须显式给子命令**，不要把「exit 0」当成功。
+- `impact_graph`、`novel_index`、`task_ledger`、`measure_ref`、`manifest` 与 `review_ledger` 无参时退出 2。
+- `studio.py check --jobs N` 支持 1 到 8，默认 4，仅并发执行只读子检查。设为 1 时逐文件独立执行。并发模式下 `check_worker.py` 在每批最多 32 项的范围内复用检查进程。独立进程及每批均限时 180 秒。超时保留已完成的回执，当前项记 124，剩余项逐件复查。结果按计划顺序返回。JSON 与退出码矛盾记 4，父命令仍汇总所有结果。复刻项目由外部工作流审核，`--json` 返回 `skipped=true`、`ok=null` 和零项汇总，退出 0 不代表验收通过。
+- `task_ledger.py recover --json` 提供 `pending`、`pending_shots`、`tasks`、`bad_lines`，支持 `--unit` 筛选。任务以集号和镜号为键。自动化调用时，保存 `submit` 打印的 `--attempt N`，原样传给 `result` 或 `cancel`。序号不符返回 3，避免迟到回执误关新任务。省略此参数时沿用旧行为，按当前待回执任务登记。积分必须是非负有限数。
+- `task_ledger.py report --json` 保留 `spent`（成功积分）、`wasted`（失败积分）和 `waste_ratio`（失败/成功，成功为零时沿用 0）。`total_credits` 为前两项之和，`waste_share` 才是失败积分占总消耗的比例。按集统计 `by_unit[].retry_ratio`，分子为提交多次的不同镜头数，分母为该集有提交记录的镜头数。严格超过 10% 的集列入 `over_budget_units`。重复、过期或无对应提交的回执计入 `bad_lines`，不覆盖当前状态。
+- `estimate_cost.py` 目录扫描会排除 history、废弃、云端密钥及派生目录。候选 JSON 读取失败或分镜结构损坏时退出 1，`--json` 输出 `ok=false` 和 `errors[]`，不出不完整的报价。非正时长、负数或非有限重试比例退出 2。
+- `impact_graph.py build` 检出同集跨文件同镜号时使用 `集号/文件名/镜号` 区分并写入 `warnings`，视频段归属须核对。输入损坏导致构建失败时保留旧索引，需修复并重建后再使用。
+- `review_ledger.py gate` 逐集枚举，缺清单的集按视频段补查。账本含无法识别的行时需先核对。空清单、同批混用脚本版本不能通过 `manifest.py verify`，`set --shot` 只接受精确匹配或唯一前缀。
+- `state_io.py` 是内部模块。任务、验收账本和分镜清单写入时在同目录保留 `.<文件名>.lock`，操作系统在进程关闭时释放锁。请勿在写入过程中移除锁文件。仅保证遵守该协议的本地写入者互斥，跨主机共享目录需要另行验证。
 
 ## 七、agent 调用推荐姿势
 

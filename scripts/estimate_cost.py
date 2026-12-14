@@ -19,8 +19,16 @@
 """
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
+
+if __package__:
+    from .state_io import source_files
+    from .validate_storyboard import load
+else:
+    from state_io import source_files
+    from validate_storyboard import load
 
 HERE = Path(__file__).resolve().parent
 REF_DOC = HERE.parent / "references" / "jimeng-seedance-2.5.md"
@@ -28,8 +36,6 @@ MD_SECTION = "## 三、会员与积分"
 
 # 非分镜 JSON：项目配置、清单、派生索引
 SKIP_NAMES = {"studio.json", "_manifest.json", "_impact.json"}
-# 非分镜目录：派生索引与参考测量结果的产物目录
-SKIP_DIRS = {"_novel", "_refs", "_eval", "_reviews", ".studio", ".tmp", "__pycache__"}
 
 # 实测积分点（来源见 REF_DOC 第三节）。只收录实测过的档位，未实测的组合一律报错。
 # 2.5 的 720P 实测为按秒线性：5s=130 / 10s=260 / 15s=390 / 30s=780。
@@ -62,29 +68,27 @@ def storyboard_files(src: Path):
         return [src]
     if not src.is_dir():
         return []
-    out = []
-    for p in sorted(src.rglob("*.json")):
-        if any(part in SKIP_DIRS for part in p.relative_to(src).parts[:-1]):
-            continue
-        if p.name in SKIP_NAMES or p.name.startswith("_"):
-            continue
-        out.append(p)
-    return out
+    return sorted(p for p in source_files(src, ".json")
+                  if p.name not in SKIP_NAMES and not p.name.startswith("_"))
 
 
-def count_shots(src: Path):
-    """(镜数, 明细[(文件, 镜数)])。读不出 shots 的文件跳过并在明细里标 0。"""
-    files = storyboard_files(src)
+def count_shots(src: Path, problems=None):
+    """保留总数和明细接口。调用方可收集坏文件，防止以部分镜数报价。"""
     detail, total = [], 0
-    for f in files:
+    for f in storyboard_files(src):
         n = 0
         try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            shots = data.get("shots") if isinstance(data, dict) else None
-            if isinstance(shots, list):
+            data = load(f)
+            if isinstance(data, dict) and "shots" in data:
+                shots = data["shots"]
+                if not isinstance(shots, list) or not shots or not all(isinstance(s, dict) for s in shots):
+                    raise ValueError("shots 须为非空对象数组")
                 n = len(shots)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-            n = 0
+            elif src.is_file() or f.parent.name.endswith("分镜") or f.parent.parent.name.endswith(("分镜", "05_shots")):
+                raise ValueError("缺少 shots 数组")
+        except (ValueError, OSError, RecursionError) as exc:
+            if problems is not None:
+                problems.append({"file": str(f), "error": str(exc)})
         detail.append((str(f), n))
         total += n
     return total, detail
@@ -114,7 +118,23 @@ def cmd_estimate(args):
     if not src.exists():
         print(f"路径不存在：{src}")
         return 2
-    shots, detail = count_shots(src)
+    if args.duration <= 0 or not math.isfinite(args.retry) or args.retry < 0:
+        print("时长须为正数，重试比例须为非负有限数", file=sys.stderr)
+        return 2
+    problems = []
+    try:
+        shots, detail = count_shots(src, problems)
+    except OSError as exc:
+        print(f"无法枚举分镜：{exc}", file=sys.stderr)
+        return 2
+    if problems:
+        if args.json:
+            print(json.dumps({"ok": False, "errors": problems}, ensure_ascii=False, indent=2))
+        else:
+            print("以下文件无法核对，未生成总额：")
+            for issue in problems:
+                print(f"  {issue['file']}：{issue['error']}")
+        return 1
     if shots == 0:
         print(f"未找到任何分镜 shots：{src}（目录模式会递归 *.json 并取 shots 数组）")
         return 2
@@ -123,7 +143,11 @@ def cmd_estimate(args):
     except KeyError as e:
         print(str(e.args[0]))
         return 2
-    res = compute(shots, unit, args.retry)
+    try:
+        res = compute(shots, unit, args.retry)
+    except OverflowError:
+        print("时长或重试余量过大，无法计算", file=sys.stderr)
+        return 2
     if args.json:
         res.update({"model": args.model, "duration": args.duration,
                     "res": args.res, "files": [{"path": p, "shots": n} for p, n in detail]})
@@ -158,7 +182,6 @@ def parse_doc_points():
 def selftest():
     import shutil
     import tempfile
-    ok = True
 
     # 1 基本估算：14 镜 × 130 = 1820，余量 182，总 2002
     r = compute(14, 130, 0.10)

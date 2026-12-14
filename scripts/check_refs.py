@@ -29,6 +29,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from .state_io import source_files
+else:
+    from state_io import source_files
+
 TEXT_EXTS = {".md", ".txt", ".json"}
 # 不是创作文本的机器文件：账本/清单/派生索引（2026-12-06）
 # 账本里的 `S-01@skatepark-day` 是场景 state 分隔符，不是素材引用，扫进来会误报断链
@@ -53,6 +58,13 @@ def is_ignored(name):
     return name in IGNORE_NAMES or IGNORE_RE.match(name) or len(name) > MAX_REF_LEN
 
 
+def asset_dir(root: Path):
+    for name in ("01_资产", "05_资产", "03_资产", "资产", "03_assets", "素材"):
+        if (root / name).is_dir():
+            return root / name
+    return None
+
+
 def collect_assets(assets_dir):
     """素材名 -> 文件路径（stem 即素材注册名）。
 
@@ -73,7 +85,7 @@ def collect_assets(assets_dir):
     return out
 
 
-def collect_refs(texts):
+def collect_refs(texts, *, keep_text=True):
     """扫描文本文件，返回 (refs, line_texts, contents)。
 
     refs: 引用名 -> {文件: [行号,...]}；line_texts: {(文件, 行号): 行文本}；contents: {文件: 全文}。
@@ -88,9 +100,7 @@ def collect_refs(texts):
     for t in texts:
         p = Path(t)
         if p.is_dir():
-            for c in sorted(p.rglob("*")):
-                if not c.is_file() or c.suffix.lower() not in TEXT_EXTS:
-                    continue
+            for c in source_files(p, tuple(TEXT_EXTS)):
                 # 账本/清单/派生索引不是创作文本
                 if c.name in NON_TEXT_NAMES:
                     continue
@@ -99,20 +109,22 @@ def collect_refs(texts):
                 # 用后缀判断而不是精确匹配目录名，避免将来改名再漏。
                 if c.suffix.lower() == ".md" and any(
                         part.endswith("资产") or part.endswith("素材")
-                        or part in ("assets",)
-                        for part in c.parts[:-1]):
+                        or part in ("assets", "03_assets")
+                        for part in c.relative_to(p).parts[:-1]):
                     continue
                 files.append(c)
         elif p.is_file():
             files.append(p)
-    for f in files:
+    for f in sorted(set(files)):
         try:
             content = f.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             content = f.read_text(encoding="gb18030")
-        contents[str(f)] = content
+        if keep_text:
+            contents[str(f)] = content
         for lineno, line in enumerate(content.splitlines(), 1):
-            line_texts[(str(f), lineno)] = line
+            if keep_text or "@" in line:
+                line_texts[(str(f), lineno)] = line
             for m in REF_RE.finditer(line):
                 name = m.group(1)
                 if is_ignored(name):
@@ -247,13 +259,8 @@ def main():
     if args.assets:
         assets_dir = Path(args.assets)
     elif args.project:
-        # 素材目录候选：v3 带序 05_资产/ → 无序号 资产/ → 旧英文 03_assets/ → v2 素材/
-        assets_dir = Path(args.project)
-        for cand in ("05_资产", "资产", "03_assets", "素材"):
-            d = Path(args.project) / cand
-            if d.is_dir():
-                assets_dir = d
-                break
+        project = Path(args.project)
+        assets_dir = asset_dir(project) or project
     else:
         ap.print_help()
         return 2
@@ -286,7 +293,7 @@ def main():
         else:
             print(f"素材目录不存在: {assets_dir}")
         return 2
-    refs, line_texts, contents = collect_refs(texts)
+    refs, line_texts, contents = collect_refs(texts, keep_text=args.bindings)
     errors, warnings = check(assets, refs, line_texts)
     if args.bindings:
         for fname, content in contents.items():

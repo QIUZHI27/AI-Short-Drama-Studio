@@ -186,7 +186,8 @@ def find_scripts(root):
     """
     root = Path(root)
     out = []
-    bases = [root / "04_剧本", root / "剧本", root / "02_script", root]
+    bases = [root / name for name in ("03_脚本", "04_剧本", "02_剧本", "剧本", "02_script")]
+    bases.append(root)
     for base in bases:
         for d in sorted(base.glob("第*集")) if base.is_dir() else []:
             for name in ("剧本.md", "脚本.md"):
@@ -318,7 +319,7 @@ def selftest():
     return 0
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description="剧本台机检：结构、占位、钩子收尾、@清单、台词预算")
     ap.add_argument("target", nargs="?", help="剧本.md 或项目目录")
     ap.add_argument("--target", dest="target_seconds", type=int, default=None,
@@ -327,7 +328,7 @@ def main():
                     help=f"中文语速字/秒（默认 {DEFAULT_RATE}，区间 4.0-4.6）")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
     ap.add_argument("--selftest", action="store_true", help="自检")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()

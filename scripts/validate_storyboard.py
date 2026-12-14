@@ -35,6 +35,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .state_io import append_jsonl, atomic_writer, write_lock
+else:
+    from state_io import append_jsonl, atomic_writer, write_lock
+
 FORBIDDEN = ["A scene showing", "There is a", "in corner"]
 # 排除词组：组内任一命中即通过（中英兼容）
 REQUIRED_GROUPS = [
@@ -57,8 +62,8 @@ def read_script_scenes(path):
     返回 [] 表示剧本没有可用场次标题——此时 C11 退化为「是否写了 scene_id」的弱检查。
     """
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = read_text_any(path)
+    except (ValueError, OSError):
         return []
     return [f"S{n}" for n in SCRIPT_SCENE_RE.findall(text)]
 
@@ -87,7 +92,7 @@ def strip_fences(text):
 def read_text_any(path):
     """读取文本，UTF-8 优先，失败回退 GB18030（兼容 GBK 编码的中文 JSON）。"""
     raw = Path(path).read_bytes()
-    for enc in ("utf-8", "gb18030"):
+    for enc in ("utf-8-sig", "gb18030"):
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -133,6 +138,9 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
             findings.append({"level": "WARN", "rule": cid, "file": "", "line": 0,
                              "msg": msg, "fix": fix})
 
+    if not isinstance(data, dict):
+        err("C1", "分镜 JSON 顶层须为对象")
+        return errors, warnings, hits
     layout = str(data.get("grid_layout", ""))
     shots = data.get("shots")
     if not isinstance(shots, list):
@@ -167,13 +175,19 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
             scene_ids.append(sid.strip())
         else:
             missing_scene += 1
-        if not num:
+        if num is None or (isinstance(num, str) and not num.strip()):
             warn("C7", f"{tag}: 缺 shot_number")
+        elif isinstance(num, bool) or not isinstance(num, (int, str)):
+            err("C7", f"{tag}: shot_number 须为整数或字符串")
         else:
+            num = str(num).strip()
             if num in seen_numbers:
                 err("C7", f"{tag}: shot_number {num!r} 与 {seen_numbers[num]} 重复")
             else:
                 seen_numbers[num] = tag
+        if not isinstance(prompt, str) or not prompt.strip():
+            err("C5", f"{tag}: prompt_text 须为非空文本")
+            continue
         if len(prompt) > max_chars:
             warn("C4", f"{tag}: 字符数 {len(prompt)} 超上限 {max_chars}（实测超 1600 失败率显著上升，建议拆镜或精简）")
         if cjk_ratio(prompt) >= CJK_SKIP_RATIO:
@@ -237,22 +251,24 @@ def append_gate_log(log_path, file_label, data, errors, warnings, hits):
     """把本次校验结果追加到门日志（写不进去静默跳过，不影响校验）；超上限先轮转（保留最近一半）。"""
     try:
         p = Path(log_path)
-        if p.is_file():
-            lines = p.read_text(encoding="utf-8").splitlines()
-            if len(lines) >= GATE_LOG_MAX_LINES:
-                p.write_text("\n".join(lines[GATE_LOG_MAX_LINES // 2:]) + "\n", encoding="utf-8")
+        data = data if isinstance(data, dict) else {}
         rec = {
             "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "file": file_label,
             "layout": str(data.get("grid_layout", "")),
-            "shots": len(data.get("shots") or []),
+            "shots": len(data["shots"]) if isinstance(data.get("shots"), list) else 0,
             "errors": len(errors),
             "warnings": len(warnings),
             "hits": hits,
         }
-        with open(log_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except OSError:
+        with write_lock(p):
+            if p.is_file():
+                lines = p.read_text(encoding="utf-8").splitlines()
+                if len(lines) >= GATE_LOG_MAX_LINES:
+                    with atomic_writer(p) as tmp:
+                        tmp.write("\n".join(lines[-(GATE_LOG_MAX_LINES // 2):]) + "\n")
+            append_jsonl(p, rec)
+    except (OSError, UnicodeError):
         pass
 
 
@@ -402,7 +418,7 @@ def selftest():
     return 0
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("file", nargs="?", help="分镜 JSON 文件（容忍 ```json 围栏）")
     ap.add_argument("--n", type=int, choices=(4, 6, 9, 25), help="期望 shots 数量，默认按 grid_layout 推断")
@@ -413,7 +429,7 @@ def main():
     ap.add_argument("--script", help="剧本 md 路径：给出时做 C11 场景覆盖对账（分镜是否漏场）")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
     ap.add_argument("--selftest", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()

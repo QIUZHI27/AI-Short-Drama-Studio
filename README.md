@@ -14,6 +14,8 @@
 
 ## 快速开始
 
+只安装技能时，可在 [GitHub Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载技能 ZIP，将其中的 `ai-short-drama-studio` 目录放入宿主的 `skills` 目录。示例项目和测试保留在源码仓库，复刻依赖需另行安装。
+
 在项目根目录使用 Python 运行下面的命令。示例使用 Python 3.12，只读取仓库自带的演示项目，无需模型或 API Key。
 
 ```bash
@@ -25,7 +27,7 @@ python scripts/studio.py status examples/demo-v3 --json
 
 第一条 Python 命令应返回 `form=drama`、`mode=revise` 和 `stage=script`。第二条扫描实际文件，列出十个阶段的进度和建议下一步。
 
-**在 Codex 项目中使用**　打开仓库根目录。[AGENTS.md](AGENTS.md) 直接指向唯一内置技能 [ai-short-drama-studio](SKILL.md)，由工作室识别需求并按需调用脚本。续作时告诉 Agent 作品目录，或从当前对话中沿用已确认的路径。
+**在 Codex 项目中使用**　打开仓库根目录。[AGENTS.md](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/AGENTS.md) 直接指向唯一内置技能 [ai-short-drama-studio](SKILL.md)，由工作室识别需求并按需调用脚本。续作时告诉 Agent 作品目录，或从当前对话中沿用已确认的路径。
 
 **作为独立技能安装**　将仓库克隆到宿主扫描的技能目录，文件夹名使用 `ai-short-drama-studio`。例如在支持 `~/.agents/skills/` 的环境中运行以下命令。
 
@@ -52,7 +54,7 @@ python scripts/studio.py route "只做分镜"
 | `clarify` | 2 | 按 `reason` 补问缺项或核对冲突。例如只说“只做分镜”且没有作品上下文时，需要先确认形态。 |
 | `skip` | 0 | 跳过制作流程，处理安装、代码维护等其他需求。 |
 
-分流使用规则匹配。Agent 还需结合上下文判断材料是参考还是交付目标，并在调用后核对退出码和产物。完整案例见[路由回归测试](tests/test_route.py)。
+分流使用规则匹配。Agent 还需结合上下文判断材料是参考还是交付目标，并在调用后核对退出码和产物。完整案例见[路由回归测试](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/tests/test_route.py)。
 
 ## 项目目录
 
@@ -131,14 +133,19 @@ Key 文件：短剧 `11_云端AI key/` 与短视频 `06_云端AI key/` 各建四
 python scripts/studio.py init <目录> --episodes 24                    # 建短剧项目
 python scripts/studio.py init <目录> --form short --target 60         # 建短视频项目
 python scripts/studio.py status <目录>                                # 扫盘出进度、焦点段、改稿提示
-python scripts/studio.py check  <目录>                                # 跑全部门禁
+python scripts/studio.py check <目录> --jobs 4 --json                 # 并发只读检查，设为 1 可串行
+python scripts/task_ledger.py recover <目录> --json                  # 只读查询未回执任务
 python scripts/dual_review.py  <分镜目录>                             # 双轨审核页；多集加 --all
 python scripts/ledger_check.py <分镜目录>                             # 账本机检（段门禁/版本链/首帧）
 python scripts/concat_clips.py <视频段目录> --apply                   # 拼接（只拼已审核采用的段）
 python scripts/impact_graph.py query <目录> --asset @顾寒              # 改这个角色要重出哪些段
 ```
 
-完整命令见各脚本头部 docstring，全部支持 `--selftest`。所有 `--json` 输出强制 UTF-8，Windows 下可直接管道解析。
+多集检查默认使用 4 路并发。相同进程可依次处理多份剧本、分镜和提示词，检查结果按原计划顺序返回。需要逐文件独立排查时使用 `--jobs 1`。自动化读取结果前请核对[退出码及 JSON 契约](references/cli-contract.md)。
+
+本地可用 `python tests/benchmark_checks.py --episodes 24 --runs 5` 对比串行与并发。脚本在临时目录复制演示项目，预热后交替运行两组命令，确认完整报告一致才输出耗时中位数。加 `--baseline <可信旧版的studio.py路径>` 可在相同并发数下对比两个版本。
+
+完整命令见各 CLI 脚本头部说明，全部支持 `--selftest`。所有 `--json` 输出强制 UTF-8，Windows 下可直接管道解析。
 
 ## 反着拆：四段流水线
 
@@ -168,7 +175,7 @@ AGENTS.md            项目级 Agent 入口
 tests/               自然语言分流与项目续作测试
 SKILL.md             技能本体（十段路由 + 三形态 + 触发示例）
 references/          30 篇工艺文档（运镜、画风、表情、分镜图、审查规则…）
-scripts/             39 个脚本，全部带 --selftest
+scripts/             39 个命令行脚本（支持 --selftest），另有 state_io.py、check_worker.py 两个内部模块
 tools/               21 个 Python 文件（rv_* 反推 / biz_* 工艺线），非技能本体
 workflows/           4 个 ComfyUI 工作流副本 + 出处与模型依赖（只读，非执行器）
 examples/            demo-v3（短剧示例）
@@ -197,7 +204,7 @@ python scripts/check_contract.py
 python scripts/studio.py check examples/demo-v3
 ```
 
-[持续集成](.github/workflows/selftest.yml) 在推送到 main 和提交 PR 时运行 39 个脚本自检、路由回归、技能体检、离线触发话术检查、CLI 契约检查、示例项目验证和分镜迁移往返测试。离线触发检查只验证话术与技能描述的一致性，实际选技还取决于宿主和模型。
+[持续集成](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/.github/workflows/selftest.yml) 在推送到 main 和提交 PR 时运行 39 个脚本自检、路由和后端回归、技能体检、离线触发话术检查、CLI 契约检查、示例项目验证和分镜迁移往返测试。离线触发检查只验证话术与技能描述的一致性，实际选技还取决于宿主和模型。
 
 ## 许可证
 

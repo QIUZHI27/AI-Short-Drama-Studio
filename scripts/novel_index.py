@@ -27,6 +27,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .state_io import write_json
+else:
+    from state_io import write_json
+
 NOVEL_DIR = "_novel"
 INDEX_NAME = "index.json"
 BIG_FILE_BYTES = 200 * 1024
@@ -236,8 +241,7 @@ def cmd_index(args):
         return 2
     out = Path(args.out) if args.out else (Path(novel).parent / NOVEL_DIR / INDEX_NAME)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-                   encoding="utf-8", newline="\n")
+    write_json(out, data)
     print(f"已建原著索引：{out}")
     print(f"  {data['source']} · {data['chars']} 字 · {data['encoding']} · "
           f"{data['chapter_count']} 章 · 已分析 {data['read_range']}")
@@ -391,12 +395,15 @@ def main():
     p2.add_argument("--json", action="store_true")
     sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
+    if args.cmd == "selftest":
+        sys.exit(selftest())
     if args.cmd == "index":
         sys.exit(cmd_index(args))
     elif args.cmd == "candidates":
         sys.exit(cmd_candidates(args))
     else:
         ap.print_help()
+        sys.exit(2)
 
 
 if __name__ == "__main__":

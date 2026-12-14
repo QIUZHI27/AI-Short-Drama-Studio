@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.0.0
+  version: 4.1.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -461,6 +461,8 @@ metadata:
 | `scripts/gen_script.py` | 脚本/文档版本生成引擎（单引擎＋数据文件）：按数据里的替换清单逐项校验命中数再写新版；`--verify` 回放验收、`--all` 全量回归（替代逐版复制的快照脚本） |
 | `scripts/fix_table_pagination.py` | docx 分页修复（排版后处理）：表格行不跨页＋跨页表头重复、加粗标题与标签行防孤行、表头行与首数据行同页、操作顺序类短段防页界切半 |
 | `scripts/style_code_blocks.py` | docx 代码块视觉后处理：给等宽字体（Consolas）段落补浅底纹＋左侧竖线、左缩进对齐、`keepLines` 防跨页拆断；pPr 按 schema 顺序插入，`--dry-run` 只统计不写盘 |
+| `scripts/check_worker.py` | 多集只读检查内部进程，复用剧本、分镜及提示词规则，统一从 studio.py check 调用 |
+| `scripts/state_io.py` | 本地存储内部模块，提供进程写锁、原子替换和逐行读取，由脚本调用，测试见 tests/test_backend.py |
 | `scripts/task_ledger.py` | 生成任务台账与成本记账：`submit`/`result`/`cancel` 记事件、`recover` 只查不重生成、`report` 出已花与失败浪费；数据落 `_tasks.jsonl`（事件溯源，追加写） |
 | `scripts/impact_graph.py` | 改稿影响面依赖图：从分镜 @引用与 S-* 引用建「素材→镜→段」索引，`query` 直接答要重出哪些段并推出成片需重剪；`_impact.json` 是派生文件可随时重建 |
 | `scripts/estimate_cost.py` | 成本前置估算：读分镜 JSON 数镜 × 内置单价表（`jimeng-seedance-2.5.md` 实测）+ 重试余量，未知档位报错不猜；selftest 断言脚本常量与文档不漂移 |
@@ -494,4 +496,4 @@ metadata:
 
 ## 更新记录
 
-**当前版本 4.0.0**（版本号权威=front-matter 的 `metadata.version`）。完整版本史见 [`docs/CHANGELOG-skill.md`](docs/CHANGELOG-skill.md)。
+**当前版本 4.1.0**（2026-12-14）支持并行检查与串行复查，改进台账并发写入、重试回调校验和预算统计。复刻入口优先查找同目录依赖，再查找两处全局安装。版本号以 `metadata.version` 为准，详见[完整版本史](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。

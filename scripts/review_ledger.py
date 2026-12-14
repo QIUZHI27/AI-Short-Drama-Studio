@@ -40,6 +40,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .state_io import append_jsonl, read_jsonl, source_files, write_lock
+else:
+    from state_io import append_jsonl, read_jsonl, source_files, write_lock
+
 LEDGER_NAME = "_review_ledger.jsonl"
 VERDICTS = ("pass", "fail", "provisional")
 
@@ -52,21 +57,13 @@ def ledger_path(project: Path) -> Path:
     return project / LEDGER_NAME
 
 
-def load_events(project: Path):
-    """读事件流。坏行跳过并记录条数——不因一行坏掉整本账读不出来。"""
-    p = ledger_path(project)
-    if not p.exists():
-        return [], 0
-    events, bad = [], 0
-    for line in p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:
-            bad += 1
-    return events, bad
+def _valid_event(ev):
+    return (isinstance(ev.get("shot"), str) and bool(ev["shot"].strip())
+            and ev.get("verdict") in VERDICTS and isinstance(ev.get("ts", ""), str))
+
+
+def load_events(project: Path, consume=list):
+    return read_jsonl(ledger_path(project), _valid_event, consume)
 
 
 def fold(events):
@@ -87,6 +84,9 @@ def cmd_mark(args):
     project = Path(args.project)
     if not project.is_dir():
         print(f"项目目录不存在：{project}", file=sys.stderr)
+        return 2
+    if not args.shot.strip():
+        print("镜号不能为空", file=sys.stderr)
         return 2
     if args.verdict not in VERDICTS:
         print(f"verdict 必须是 {'/'.join(VERDICTS)}，实得 {args.verdict}",
@@ -110,8 +110,12 @@ def cmd_mark(args):
         "reviewer": args.reviewer or "",
     }
     lp = ledger_path(project)
-    with open(lp, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    try:
+        with write_lock(lp):
+            append_jsonl(lp, ev)
+    except OSError as exc:
+        print(f"审核记录写入失败，请先核对账本：{exc}", file=sys.stderr)
+        return 4
 
     print(f"已登记 {args.shot}  {args.verdict}")
     if args.file and not file_exists:
@@ -120,38 +124,58 @@ def cmd_mark(args):
     return 0
 
 
+def _unit(folder: Path):
+    if folder.name == "分镜" and folder.parent.name.startswith("第") and folder.parent.name.endswith("集"):
+        return folder.parent.name
+    return folder.name
+
+
 def expected_shots(project: Path):
     """从分镜目录推断应该审阅哪些镜。
 
-    优先读 _manifest.json（生成清单，最权威）；没有则扫视频段目录。
+    每集优先读 _manifest.json（生成清单，最权威）；没有则扫视频段目录。
     两者都没有时返回空——调用方需接受「无法枚举」并提示。
     """
-    shots = []
-    for manifest in project.rglob("_manifest.json"):
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+    shots = set()
+    covered = set()
+    clips = []
+    for manifest in source_files(project, ("_manifest.json", ".mp4")):
+        if manifest.name != "_manifest.json":
+            if manifest.parent.name == "视频段" and manifest.suffix.lower() == ".mp4":
+                clips.append(manifest)
             continue
-        unit = manifest.parent.name
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"无法读取审阅清单 {manifest}：{exc}") from exc
+        folder = manifest.parent
+        if folder.name == "视频段":
+            folder = folder.parent
+        if not isinstance(data, dict):
+            raise ValueError(f"审阅清单格式无效：{manifest}")
         for key in ("segments", "shots", "clips"):
-            for item in (data.get(key) or []):
+            items = data.get(key, [])
+            if not isinstance(items, list):
+                raise ValueError(f"审阅清单 {key} 格式无效：{manifest}")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError(f"审阅清单条目格式无效：{manifest}")
                 sid = item.get("id") or item.get("shot") or item.get("name")
-                if sid:
-                    shots.append(f"{unit}/{sid}")
-    if shots:
-        return sorted(set(shots))
-    # 退回扫盘：视频段目录下的 mp4
-    for seg_dir in project.rglob("视频段"):
-        unit = seg_dir.parent.name
-        for f in sorted(seg_dir.glob("*.mp4")):
-            shots.append(f"{unit}/{f.stem}")
-    return sorted(set(shots))
+                if not sid:
+                    raise ValueError(f"审阅清单缺镜号：{manifest}")
+                shots.add(f"{_unit(folder)}/{sid}")
+                covered.add(folder)
+    # 按集回退，避免一集有清单时漏掉其他集的视频。
+    for f in clips:
+        folder = f.parent.parent
+        if folder not in covered:
+            shots.add(f"{_unit(folder)}/{f.stem}")
+    return sorted(shots)
 
 
 def analyze(project: Path):
     """返回 (expected, state, gaps)。gaps = 未审阅 或 最后判定为 fail。"""
-    events, bad = load_events(project)
-    state = fold(events)
+    state, bad = load_events(project, fold)
     expected = expected_shots(project)
     gaps = []
     for sid in expected:
@@ -172,7 +196,11 @@ def cmd_status(args):
     if not project.is_dir():
         print(f"项目目录不存在：{project}", file=sys.stderr)
         return 2
-    expected, state, gaps, bad = analyze(project)
+    try:
+        expected, state, gaps, bad = analyze(project)
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     if not expected:
         print("无法枚举应审阅的镜头（找不到 _manifest.json 或 视频段/ 目录）")
@@ -207,10 +235,14 @@ def cmd_gate(args):
     if not project.is_dir():
         print(f"项目目录不存在：{project}", file=sys.stderr)
         return 2
-    expected, state, gaps, bad = analyze(project)
+    try:
+        expected, state, gaps, bad = analyze(project)
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     if not expected:
-        if args.allow_empty:
+        if args.allow_empty and not bad:
             print("无法枚举应审阅的镜头，按 --allow-empty 放行")
             return 0
         print("无法枚举应审阅的镜头，门禁不放行")
@@ -228,9 +260,10 @@ def cmd_gate(args):
               "--shot <上列镜头> --file <看了的文件> --verdict pass")
         return 1
 
-    print(f"视觉验收通过：{len(expected)}/{len(expected)} 已审阅")
     if bad:
-        print(f"注意：账本有 {bad} 行无法解析，已跳过")
+        print(f"账本有 {bad} 行无法解析，请核对后再验收")
+        return 1
+    print(f"视觉验收通过：{len(expected)}/{len(expected)} 已审阅")
     return 0
 
 
@@ -365,6 +398,8 @@ def main():
 
     sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
+    if args.cmd == "selftest":
+        sys.exit(selftest())
     if args.cmd == "mark":
         sys.exit(cmd_mark(args))
     elif args.cmd == "status":

@@ -11,6 +11,7 @@
 
 排除项 EXCLUDE（承载文件与仓库级资产、工具运行时残留，不入实体）：
   .git / AGENTS.md / docs / memory / .github / examples / __pycache__
+  .ruff_cache（Ruff 本机缓存）
   .v2c（video2code 插件写入的运行时指针，含本机绝对路径）
   out / .studio（本地生成的看板与演示产物）
   .tmp（一次性中间产物）
@@ -32,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 EXCLUDE = {".git", ".agents", "tests", "AGENTS.md", "docs", "memory", ".github", "examples", "__pycache__",
-           ".v2c", "out", ".studio", ".tmp", ".gitignore",
+           ".v2c", "out", ".studio", ".tmp", ".ruff_cache", ".gitignore",
            # 插件市场清单只对仓库分发有意义；技能实体由平台技能目录直接加载
            ".claude-plugin"}
 MAX_LIST = 20  # 差异清单每类最多打印条数
@@ -195,6 +196,8 @@ def selftest():
         (src / "docs").mkdir()
         (src / "memory").mkdir()
         (src / "examples").mkdir()
+        (src / ".ruff_cache").mkdir()
+        (src / ".ruff_cache" / "cache").write_bytes(b"cache")
         (src / ".v2c").mkdir()
         (src / ".v2c" / "plugin_root").write_text("<plugin-root>/x", encoding="utf-8")
         (src / "out").mkdir()
@@ -221,6 +224,7 @@ def selftest():
         assert (dst / "references" / "b.md").exists(), "新增未生效"
         assert not (dst / "AGENTS.md").exists(), "排除件被误同步"
         assert not (dst / "docs").exists() and not (dst / "memory").exists() and not (dst / "examples").exists(), "排除目录被误同步"
+        assert not (dst / ".ruff_cache").exists(), "Ruff 缓存被误同步"
         assert not (dst / ".v2c").exists(), "运行时残留 .v2c 被误同步（含本机路径）"
         assert not (dst / "out").exists() and not (dst / ".studio").exists(), "本地演示产物被误同步"
         assert (dst / "references" / "stale.md").exists(), "默认不应删除多余件"

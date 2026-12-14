@@ -35,6 +35,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .state_io import write_json
+else:
+    from state_io import write_json
+
 LEDGER_NAME = "_ledger.json"
 FREEZE_NAME = "_inputs.json"
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -136,11 +141,10 @@ def cmd_freeze(shots: Path):
     fp = shots / FREEZE_NAME
     if fp.is_file():
         # 已冻结：覆盖前备份
-        bak = shots / f"{FREEZE_NAME}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        bak = shots / f"{FREEZE_NAME}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         shutil.copy2(fp, bak)
         print(f"已有冻结记录，旧版备份为 {bak.name}")
-    fp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-                  encoding="utf-8", newline="\n")
+    write_json(fp, data)
     print(f"已冻结 {len(data['assets'])} 项资产、{len(data['shots'])} 个镜头 → {fp.name}")
     for rel, sha in data["assets"].items():
         print(f"   {sha[:12]}…  {rel}")

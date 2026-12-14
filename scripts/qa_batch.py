@@ -18,8 +18,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_seams as cs  # noqa: E402
+if __package__:
+    from . import check_seams as cs, manifest
+else:
+    import check_seams as cs
+    import manifest
 
 
 def collect(dirpath: Path, pattern: str):
@@ -33,32 +36,24 @@ def manifest_check(d: Path):
     mf = d / "_manifest.json"
     if not mf.exists():
         return "（无 _manifest.json——建议用 `python scripts/manifest.py init` 建档，以启用同源核对）", None
-    data = json.loads(mf.read_text(encoding="utf-8"))
-    versions, scenes = {}, {}
-    not_final, missing = [], []
-    for s in data.get("shots", []):
-        v = s.get("script_version") or "(未记)"
-        versions.setdefault(v, []).append(s["shot"])
-        ss = s.get("scene_state") or "(未记)"
-        scenes.setdefault(ss, []).append(s["shot"])
-        if s.get("status") != "定稿":
-            not_final.append(f"{s['shot']}（{s.get('status','?')}）")
-        if not (d / s["file"]).exists():
-            missing.append(s["shot"])
-    lines = [f"- 版本分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in versions.items())]
-    lines.append(f"- 非定稿 {len(not_final)} 段" + ("：" + "、".join(not_final) if not_final else "（全部定稿）"))
-    if missing:
-        lines.append(f"- 清单内文件缺失 {len(missing)} 段：{'、'.join(missing)}")
-    scene_known = any(k != "(未记)" for k in scenes)
-    scene_mixed = len([k for k in scenes if k != "(未记)"]) > 1 or (scene_known and "(未记)" in scenes)
+    try:
+        _, data = manifest.read_manifest(d)
+    except (ValueError, OSError) as exc:
+        return f"- 同源判定：**未通过**，清单读取失败 {exc}", False
+    result = manifest.verify(d, data)
+    versions, scenes = result["versions"], result["scenes"]
+    lines = ["- 版本分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in versions.items())]
     lines.append("- 场景 state 分布：" + "；".join(f"{k}×{len(vs)}" for k, vs in scenes.items()))
+    scene_known = any(k != "(未记)" for k in scenes)
+    scene_mixed = len(scenes) > 1
     if not scene_known:
         lines.append("- 场景版本：未记录（建议 init/set 补 --scene-state，混场景版本才可机检）")
     elif scene_mixed:
         lines.append("- 场景版本：**不一致**——混用两版场景属混源，先统一 state 再复测")
     else:
         lines.append("- 场景版本：通过（全片同一 state）")
-    ready = (len(versions) == 1 and not not_final and not missing and not scene_mixed)
+    lines.extend(f"- [{f['level']}] {f['msg']}" for f in result["findings"])
+    ready = result["ok"]
     lines.append(f"- 同源判定：{'通过（同一版本/场景、全部定稿）' if ready else '**未通过**——缝两侧非同源或含非定稿，色差超标先查此处'}")
     return "\n".join(lines), ready
 
@@ -72,7 +67,8 @@ def run(args):
     if len(vids) < 2:
         print(f"目录中匹配到 {len(vids)} 个视频（至少 2 个）")
         return 2
-    print(f"对象：{d}（{len(vids)} 段，{len(vids) - 1} 缝）")
+    if not args.json:
+        print(f"对象：{d}（{len(vids)} 段，{len(vids) - 1} 缝）")
 
     pairs = [(vids[i - 1].stem, vids[i - 1], vids[i].stem, vids[i]) for i in range(1, len(vids))]
     with tempfile.TemporaryDirectory(prefix="qa_") as td:
@@ -107,7 +103,7 @@ def run(args):
     md = []
     md.append(f"# 接缝量化验收底账 · {batch}（{ts}）")
     md.append("")
-    md.append(f"> 工具：`scripts/qa_batch.py`（内置 check_seams 六指标：SSIM／Δ亮度／Δ色相／Δ饱和／运动持续性）")
+    md.append("> 工具：`scripts/qa_batch.py`（内置 check_seams 六指标：SSIM／Δ亮度／Δ色相／Δ饱和／运动持续性）")
     md.append(f"> 对象：`{d}`（{len(vids)} 段，{len(vids) - 1} 缝）")
     md.append(f"> 跑法：`python scripts/qa_batch.py \"{d}\" --batch {batch}`")
     md.append("")
@@ -182,11 +178,19 @@ def selftest():
                                     out=str(out), json=False))
         assert rc == 0 and out.exists(), "未生成底账"
         text = out.read_text(encoding="utf-8")
-        assert "接缝量化验收底账" in text and "缝 1" in text.replace("  1 |", "缝 1 |") or "1 |" in text, "底账内容异常"
+        assert "接缝量化验收底账" in text and "1 |" in text, "底账内容异常"
         # 缝 2（浅色→深色）应显著超阈
         assert "Δ亮度" in text, "缺指标列"
         assert "场景版本：**不一致**" in text, "底账未标出场景 state 不一致"
-        print("selftest PASS（2 缝底账生成，含场景 state 混源告警）")
+        # 重用同一批测试数据，验证 QA 与 manifest 对内容混源的判断一致。
+        data = json.loads(mf.read_text(encoding="utf-8"))
+        for i, shot in enumerate(data["shots"]):
+            shot.update(scene_state="S-01@day", prompt_sha256=str(i) * 12)
+            (d / shot["file"]).touch(exist_ok=True)
+        mf.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        report, ready = manifest_check(d)
+        assert not ready and "提示词内容不一致" in report
+        print("selftest PASS（2 缝底账生成，含场景 state 和提示词混源告警）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

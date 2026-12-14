@@ -23,6 +23,7 @@
   - 与 check_refs 同源：断链判定用同一套正则与忽略规则，两脚本结论必须一致。
 """
 import argparse
+from collections import Counter
 import json
 import os
 import sys
@@ -31,37 +32,24 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from . import check_refs
+    from .state_io import write_json
+    from .validate_storyboard import load
+    from .check_scene_plates import SCENE_REF_RE
+else:
+    import check_refs
+    from state_io import write_json
+    from validate_storyboard import load
+    from check_scene_plates import SCENE_REF_RE
+
 HERE = Path(__file__).resolve().parent
 IMPACT_NAME = "_impact.json"
-SKIP_JSON = {"studio.json", "_manifest.json", "_impact.json"}
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
-EP_RE_DIGITS = "0123456789"
+SKIP_JSON = {"studio.json"} | check_refs.NON_TEXT_NAMES
 
 
 def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _ref_re():
-    """@引用正则与忽略规则从 check_refs 导入；失败则用内置兜底（同源重复定义）。"""
-    sys.path.insert(0, str(HERE))
-    try:
-        import check_refs
-        return check_refs.REF_RE, check_refs.is_ignored
-    except ImportError:
-        import re
-        return re.compile(r"@([A-Za-z0-9_\-\u4e00-\u9fff]+)"), lambda n: len(n) > 40
-
-
-def _scene_re():
-    """S-* 场景引用正则从 check_scene_plates 导入；失败则兜底。"""
-    sys.path.insert(0, str(HERE))
-    try:
-        from check_scene_plates import SCENE_REF_RE
-        return SCENE_REF_RE
-    except ImportError:
-        import re
-        return re.compile(r"S-\d{2,}(?:@[a-z0-9][a-z0-9-]*?)?")
 
 
 def episode_units(root: Path):
@@ -78,13 +66,14 @@ def episode_units(root: Path):
                 out.append({"label": d.name, "dir": d,
                             "shots": d if is_v3 else d / "分镜"})
 
-    scan(root / "07_分镜", True)   # v3 带序中文七目录
-    scan(root / "分镜", True)     # v3 无序号中文
-    scan(root / "05_shots", True)  # v3 旧英文七目录
-    scan(root, False)          # v2 布局：根下 第N集/
-    for cand in (root / "07_分镜", root / "分镜", root / "05_shots"):
-        if not out and cand.is_dir():
-            out.append({"label": "single", "dir": root, "shots": cand})
+    bases = [root / name for name in ("04_分镜", "07_分镜", "05_分镜", "分镜", "05_shots")]
+    for base in bases:
+        scan(base, True)
+    scan(root, False)
+    if not out:
+        single = next((base for base in bases if base.is_dir()), None)
+        if single:
+            out.append({"label": "single", "dir": root, "shots": single})
     return out
 
 
@@ -98,94 +87,104 @@ def storyboard_files(shots_dir: Path):
 def extract_prompts(path: Path):
     """从分镜 JSON 抽 {镜号: 提示词文本}。字段名各版本不一，按优先级取。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return {}
+        data = load(path)
+    except (ValueError, OSError, RecursionError) as exc:
+        raise ValueError(f"分镜读取失败 {path}：{exc}") from exc
     shots = data.get("shots") if isinstance(data, dict) else None
-    if not isinstance(shots, list):
-        return {}
+    if not isinstance(shots, list) or not shots:
+        raise ValueError(f"分镜缺少有效 shots 数组：{path}")
     out = {}
     for i, sh in enumerate(shots, 1):
         if not isinstance(sh, dict):
-            continue
-        key = str(sh.get("shot_number") or sh.get("shot") or i).strip()
-        parts = [str(sh.get(k) or "") for k in
-                 ("prompt_text", "prompt", "text", "content")]
-        text = "\n".join(p for p in parts if p)
-        if not text and isinstance(sh.get("prompt"), dict):
-            text = "\n".join(str(v) for v in sh["prompt"].values() if v)
-        if key and text:
-            out[key] = text
+            raise ValueError(f"{path} 第 {i} 镜须为对象")
+        raw = sh.get("shot_number")
+        if raw is None or raw == "":
+            raw = sh.get("shot", i)
+        if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            raise ValueError(f"{path} 第 {i} 镜的镜号须为整数或字符串")
+        key = str(raw).strip()
+        if not key or key in out:
+            raise ValueError(f"{path} 第 {i} 镜的镜号为空或重复：{key}")
+        parts = [sh.get(k) for k in ("prompt_text", "prompt", "text", "content")]
+        text = "\n".join(str(p) for p in parts if p)
+        if not text.strip():
+            raise ValueError(f"{path} 第 {i} 镜缺少可索引的提示词")
+        out[key] = text
     return out
 
 
 def load_manifest(unit_dir: Path, shots_dir: Path = None):
     """读 _manifest.json，返回 {镜号: 段文件名}。无清单返回空。"""
     d = shots_dir if shots_dir is not None else unit_dir / "分镜"
-    mf = d / "_manifest.json"
-    if not mf.is_file():
-        return {}
-    try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return {}
     out = {}
-    for s in data.get("shots") or []:
-        if isinstance(s, dict) and s.get("shot"):
-            out[str(s["shot"])] = s.get("file") or ""
+    for mf in (d / "_manifest.json", d / "视频段" / "_manifest.json"):
+        if not mf.is_file():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ValueError(f"清单读取失败 {mf}：{exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
+            raise ValueError(f"清单缺少 shots 数组：{mf}")
+        for s in data["shots"]:
+            if not isinstance(s, dict) or not isinstance(s.get("file"), str) or not s.get("shot"):
+                raise ValueError(f"清单镜号或文件名无效：{mf}")
+            file = Path(s["file"])
+            if file.anchor or ".." in file.parts or not file.name:
+                raise ValueError(f"清单文件路径无效：{mf}")
+            relative = mf.parent.relative_to(d) / file
+            if len(relative.parts) == 1 and not (d / relative).is_file():
+                relative = Path("视频段") / file
+            key = str(s["shot"]).strip()
+            if key in out and out[key] != relative.as_posix():
+                raise ValueError(f"{mf} 镜号 {key} 对应多个文件，请核对清单")
+            out[key] = relative.as_posix()
     return out
 
 
 def collect_assets(root: Path):
-    """素材名 -> 相对路径。v3 中文用 资产/，旧英文 03_assets/，v2 用 素材/。"""
-    out = {}
-    d = root / "05_资产"
-    if not d.is_dir():
-        d = root / "资产"
-    if not d.is_dir():
-        d = root / "03_assets"
-    if not d.is_dir():
-        d = root / "素材"
-    if not d.is_dir():
-        return out
-    # 递归扫子目录（2026-12-06 修）：资产库分类后只扫一层会漏掉 角色/场景/ 里的图
-    for f in sorted(d.iterdir()):
-        if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
-            out.setdefault(f.stem, str(f.relative_to(root)).replace(os.sep, "/"))
-    for f in sorted(d.rglob("*")):
-        if f.is_file() and f.suffix.lower() in IMAGE_EXTS and f.parent != d:
-            out.setdefault(f.stem, str(f.relative_to(root)).replace(os.sep, "/"))
-    return out
+    """引用检查与影响面索引共用素材目录、文件类型及同名优先级。"""
+    folder = check_refs.asset_dir(root)
+    if folder is None:
+        return {}
+    return {name: path.relative_to(root).as_posix()
+            for name, path in check_refs.collect_assets(folder).items()}
 
 
 def build(root: Path):
-    ref_re, is_ignored = _ref_re()
-    scene_re = _scene_re()
+    ref_re, is_ignored = check_refs.REF_RE, check_refs.is_ignored
+    scene_re = SCENE_REF_RE
     assets = collect_assets(root)
+    units = episode_units(root)
     asset_index, scene_index, shot_index = {}, {}, {}
     orphans = set()
+    warnings = []
 
-    for u in episode_units(root):
+    for u in units:
         unit = u["label"]
         sbd = u["shots"]
         segmap = load_manifest(u["dir"], sbd)
-        prompts = {}
-        for sb in storyboard_files(sbd):
-            prompts.update(extract_prompts(sb))
-        # 分镜 JSON 抽不出时，退回看分镜目录里的提示词 md
-        if not prompts:
-            for p in sorted(sbd.glob("*.md")) if sbd.is_dir() else []:
-                prompts[p.stem] = p.read_text(encoding="utf-8", errors="replace")
-        for shot, text in prompts.items():
-            shot_key = f"{unit}/{shot}"
+        entries = [(sb.name, shot, text) for sb in storyboard_files(sbd)
+                   for shot, text in extract_prompts(sb).items()]
+        if not entries:
+            entries = [(p.name, p.stem, p.read_text(encoding="utf-8", errors="replace"))
+                       for p in sorted(sbd.glob("*.md")) if p.is_file()]
+        counts = Counter(shot for _, shot, _ in entries)
+        for shot, count in counts.items():
+            if count > 1:
+                warnings.append(f"{unit}/{shot} 出现在 {count} 份分镜中，已按文件区分，请核对视频段归属")
+        for source, shot, text in entries:
+            local_id = shot if counts[shot] == 1 else f"{source}/{shot}"
+            shot_key = f"{unit}/{local_id}"
+            if shot_key in shot_index:
+                raise ValueError(f"镜号冲突：{shot_key}，请核对目录及分镜文件")
             # 先剔除 S-01@day-crowd 这类场景 state，否则其中的 @day-crowd 会被
             # 素材正则当成引用名，误报断链（场景 state 的 @ 是 state 分隔符，不是引用）
             scenes = sorted(set(scene_re.findall(text)))
             text_wo_scenes = scene_re.sub(" ", text)
             refs = sorted({m for m in ref_re.findall(text_wo_scenes) if not is_ignored(m)})
-            seg_file = segmap.get(shot, "")
-            seg = (str((sbd / "视频段" / seg_file).relative_to(root)).replace(os.sep, "/")
-                   if seg_file else "")
+            seg_file = segmap.get(local_id, "")
+            seg = (sbd / seg_file).relative_to(root).as_posix() if seg_file else ""
             shot_index[shot_key] = {
                 "refs": [f"@{r}" for r in refs],
                 "scenes": scenes,
@@ -212,7 +211,7 @@ def build(root: Path):
 
     # 已出成片的集列表，query 时用来推「成片需重剪」
     finals = []
-    for u in episode_units(root):
+    for u in units:
         fd = u["shots"] / "成片"
         if not fd.is_dir():
             fd = u["dir"] / "成片"
@@ -226,11 +225,9 @@ def build(root: Path):
         "scenes": scene_index,
         "shots": shot_index,
         "finals": finals,
-        "orphans": sorted(orphans),
+        "orphans": sorted(orphans), "warnings": warnings,
     }
-    (root / IMPACT_NAME).write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8", newline="\n")
+    write_json(root / IMPACT_NAME, data)
     return data
 
 
@@ -239,9 +236,28 @@ def load_impact(root: Path):
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError, RecursionError):
         return None
+    if not isinstance(data, dict) or not isinstance(data.get("shots", {}), dict):
+        return None
+    if not all(isinstance(v, dict) for v in data.get("shots", {}).values()):
+        return None
+    for key in ("assets", "scenes"):
+        if not isinstance(data.get(key), dict):
+            return None
+        for entry in data[key].values():
+            if not isinstance(entry, dict):
+                return None
+            for field in ("shots", "segments"):
+                values = entry.get(field)
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    return None
+    for field in ("finals", "warnings"):
+        values = data.get(field, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            return None
+    return data
 
 
 def query(data, name: str):
@@ -256,11 +272,14 @@ def query(data, name: str):
         return None
     units = sorted({s.split("/")[0] for s in hit["shots"]})
     finals = [f for f in data.get("finals", [])
-              if any(f.startswith(u + "/") for u in units)]
+              if "single" in units or any(u in Path(f).parts[:-1] for u in units)]
+    segments = {s: data["shots"][s].get("segment", "") for s in hit["shots"]
+                if s in data.get("shots", {})}
     return {
         "name": name, "kind": kind, "source": hit.get("source", ""),
         "shots": hit["shots"], "segments": hit["segments"],
-        "final_needs_recut": finals,
+        "final_needs_recut": finals, "segment_by_shot": segments,
+        "warnings": data.get("warnings", []),
     }
 
 
@@ -270,7 +289,9 @@ def format_query(res):
     if res.get("source"):
         lines.append(f"  资产：{res['source']}")
     lines.append(f"  {len(res['shots'])} 镜、{len(res['segments'])} 个视频段要重出")
-    for s, seg in zip(res["shots"], res["segments"] or [""] * len(res["shots"])):
+    lines.extend(f"  注意：{w}" for w in res.get("warnings", []))
+    for s in res["shots"]:
+        seg = res["segment_by_shot"].get(s, "")
         lines.append(f"    {s}" + (f" → {seg}" if seg else " → （尚无视频段）"))
     if res["final_needs_recut"]:
         lines.append("  成片需重剪：" + "、".join(res["final_needs_recut"]))
@@ -284,7 +305,12 @@ def cmd_build(args):
     if not root.is_dir():
         print(f"项目目录不存在：{root}")
         return 2
-    data = build(root)
+    try:
+        data = build(root)
+    except (ValueError, OSError) as exc:
+        msg = f"未更新影响面索引：{exc}"
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False) if args.json else msg)
+        return 1
     n_shots = len(data["shots"])
     n_assets = len(data["assets"])
     n_scenes = len(data["scenes"])
@@ -293,6 +319,8 @@ def cmd_build(args):
         return 0
     print(f"已建影响面索引：{root / IMPACT_NAME}")
     print(f"  {n_shots} 镜 · {n_assets} 个素材被引用 · {n_scenes} 个场景被引用")
+    for warning in data["warnings"]:
+        print(f"  注意：{warning}")
     if data["orphans"]:
         print(f"  断链引用 {len(data['orphans'])} 个：" + "、".join(data["orphans"]))
         print("  （与 check_refs 同源判定，先补素材再重跑 build）")
@@ -305,7 +333,7 @@ def cmd_query(args):
     root = Path(args.root)
     data = load_impact(root)
     if data is None:
-        print(f"未找到影响面索引：{root / IMPACT_NAME}（先跑 build）")
+        print(f"影响面索引缺失或损坏：{root / IMPACT_NAME}（先跑 build）")
         return 2
     name = args.asset or args.scene or ""
     if not name:
@@ -313,7 +341,8 @@ def cmd_query(args):
         return 2
     res = query(data, name)
     if res is None:
-        print(f"未找到引用：{name}（若刚改过分镜，先重跑 build）")
+        msg = f"未找到引用：{name}（若刚改过分镜，先重跑 build）"
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False) if args.json else msg)
         return 1
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -414,12 +443,15 @@ def main():
     p2.add_argument("--json", action="store_true")
     sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
+    if args.cmd == "selftest":
+        sys.exit(selftest())
     if args.cmd == "build":
         sys.exit(cmd_build(args))
     elif args.cmd == "query":
         sys.exit(cmd_query(args))
     else:
         ap.print_help()
+        sys.exit(2)
 
 
 if __name__ == "__main__":

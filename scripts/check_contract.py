@@ -16,13 +16,15 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # I1：这些脚本无参时必须 exit 2
 NOARG_MUST_BE_2 = [
     "check_scene_plates", "gen_scene_sheet", "validate_storyboard", "check_refs",
     "check_script", "lint_prompt", "estimate_cost", "check_seams", "qa_batch",
-    "short_plan", "studio",
+    "short_plan", "studio", "task_ledger", "manifest", "review_ledger",
+    "impact_graph", "measure_ref", "novel_index",
 ]
 
 DEMO = "examples/demo-v3"
@@ -37,7 +39,9 @@ JSON_CALLS = [
     ("check_script", ["check_script.py", DEMO, "--json"]),
     ("estimate_cost", ["estimate_cost.py", DEMO, "--json"]),
     ("task_ledger", ["task_ledger.py", "report", DEMO, "--json"]),
-    ("impact_graph", ["impact_graph.py", "query", DEMO, "--asset", "@顾寒", "--json"]),
+    ("task_ledger recover", ["task_ledger.py", "recover", DEMO, "--json"]),
+    ("impact_graph", ["impact_graph.py", "query", "{sample}", "--asset", "@顾寒", "--json"]),
+    ("manifest verify", ["manifest.py", "verify", "{sample}", "--json"]),
 ]
 
 
@@ -67,20 +71,28 @@ def check_repo(root):
             add("FAIL", "I1", f"{name}.py 无参 exit={rc}（应为 2）",
                 "无参路径改成 return 2，且入口用 sys.exit(main()) 取返回值")
 
-    # I2 JSON 可解析
-    for label, parts in JSON_CALLS:
-        script = root / "scripts" / parts[0]
-        if not script.is_file():
-            add("FAIL", "I2", f"{label}: {parts[0]} 不存在", "同步脚本清单")
-            continue
-        rc, stdout, _ = run([sys.executable, str(script)] + parts[1:], root)
-        if rc == 2:
-            continue  # 用法错，契约不要求 JSON
-        try:
-            json.loads(stdout)
-        except (json.JSONDecodeError, ValueError):
-            add("FAIL", "I2", f"{label}: exit={rc} 但输出不可解析为 JSON",
-                "给该脚本的 --json 分支补结构化输出，或把早期 return 包进 JSON")
+    # 每次为索引查询与空清单建立隔离样本，避免因缺文件 exit 2 而跳过契约。
+    with tempfile.TemporaryDirectory(prefix="cli_contract_") as tmp:
+        sample = Path(tmp)
+        (sample / "_impact.json").write_text('{"assets": {}, "scenes": {}}', encoding="utf-8")
+        (sample / "_manifest.json").write_text('{"shots": []}', encoding="utf-8")
+        for label, parts in JSON_CALLS:
+            script = root / "scripts" / parts[0]
+            if not script.is_file():
+                add("FAIL", "I2", f"{label}: {parts[0]} 不存在", "同步脚本清单")
+                continue
+            args = [part.replace("{sample}", tmp) for part in parts[1:]]
+            rc, stdout, _ = run([sys.executable, str(script)] + args, root)
+            if rc == 2 and not (root / DEMO).is_dir() and any(DEMO in arg for arg in args):
+                continue  # 安装包不携带仓库示例
+            if rc not in (0, 1):
+                add("FAIL", "I2", f"{label}: 样本未执行完成，exit={rc}", "核对命令参数和样本目录")
+                continue
+            try:
+                json.loads(stdout)
+            except ValueError:
+                add("FAIL", "I2", f"{label}: exit={rc} 但输出不可解析为 JSON",
+                    "给该脚本的 --json 分支补结构化输出，或把早期 return 包进 JSON")
 
     return out
 
@@ -125,7 +137,6 @@ def main():
 
 
 def selftest():
-    import tempfile
     import shutil
     tmp = Path(tempfile.mkdtemp(prefix="contract_"))
     try:

@@ -10,7 +10,7 @@
   python scripts/manifest.py init <分镜目录> --batch demo [--script-version v1] [--scene-state S-01@day-crowd] [--force]
   python scripts/manifest.py set  <分镜目录> --shot "LOOK 01" --status 定稿 --script-version v1 --scene-state S-01@day-crowd
   python scripts/manifest.py list <分镜目录>
-  python scripts/manifest.py verify <分镜目录> [--expect-version v21] [--expect-scene S-01@day-crowd]
+  python scripts/manifest.py verify <分镜目录> [--expect-version v21] [--expect-scene S-01@day-crowd] [--json]
   python scripts/manifest.py selftest
 
 约定：
@@ -30,7 +30,13 @@ import sys
 import shutil
 import tempfile
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
+
+if __package__:
+    from .state_io import write_json, write_lock
+else:
+    from state_io import write_json, write_lock
 
 MANIFEST_NAME = "_manifest.json"
 
@@ -57,18 +63,48 @@ def prompt_hash(text: str) -> str:
     return hashlib.sha256(normalize_prompt(text).encode("utf-8")).hexdigest()[:12]
 
 
-def load_dir(d: Path):
+def read_manifest(d: Path):
     mf = d / MANIFEST_NAME
-    if not mf.exists():
-        print(f"未找到清单 {mf}（先跑 init）")
+    data = json.loads(mf.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
+        raise ValueError(f"清单缺少 shots 数组：{mf}")
+    for i, row in enumerate(data["shots"], 1):
+        if (not isinstance(row, dict)
+                or not all(isinstance(row.get(k), str) and row[k].strip()
+                           for k in ("shot", "file", "status"))
+                or not all(isinstance(row.get(k) or "", str)
+                           for k in ("script_version", "scene_state", "prompt_sha256"))):
+            raise ValueError(f"清单第 {i} 条字段无效：{mf}")
+    return mf, data
+
+
+def load_dir(d: Path):
+    try:
+        return read_manifest(d)
+    except (ValueError, OSError) as exc:
+        print(f"清单读取失败，请核对 {d / MANIFEST_NAME}：{exc}", file=sys.stderr)
         sys.exit(2)
-    return mf, json.loads(mf.read_text(encoding="utf-8"))
 
 
 def save(mf: Path, data: dict):
     data["updated"] = now()
-    mf.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
-                  encoding="utf-8", newline="\n")
+    write_json(mf, data, indent=1)
+
+
+def _locked(command):
+    @wraps(command)
+    def run(args):
+        folder = Path(args.dir)
+        if not folder.is_dir():
+            print(f"目录不存在：{folder}", file=sys.stderr)
+            sys.exit(2)
+        try:
+            with write_lock(folder / MANIFEST_NAME):
+                return command(args)
+        except OSError as exc:
+            print(f"清单写入失败：{exc}", file=sys.stderr)
+            sys.exit(4)
+    return run
 
 
 def scan(d: Path, pattern: str):
@@ -78,6 +114,7 @@ def scan(d: Path, pattern: str):
     return files
 
 
+@_locked
 def cmd_init(args):
     d = Path(args.dir)
     mf = d / MANIFEST_NAME
@@ -90,7 +127,7 @@ def cmd_init(args):
         shots.append({
             "order": i,
             "shot": p.stem,
-            "file": p.name,
+            "file": p.relative_to(d).as_posix(),
             "mtime": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
             "script_version": args.script_version or "",
             "scene_state": args.scene_state or "",
@@ -111,15 +148,23 @@ def cmd_init(args):
 
 
 def find_shot(data, key: str):
-    for s in data["shots"]:
-        if s["shot"] == key or s["file"] == key or s["shot"].startswith(key):
-            return s
-    return None
+    if not key.strip():
+        return None
+    exact = [s for s in data["shots"] if key in (s["shot"], s["file"])]
+    matches = exact or [s for s in data["shots"] if s["shot"].startswith(key)]
+    if len(matches) > 1:
+        print(f"镜号 {key} 匹配多项，请指定完整镜号或文件名", file=sys.stderr)
+        sys.exit(2)
+    return matches[0] if matches else None
 
 
+@_locked
 def cmd_set(args):
     mf, data = load_dir(Path(args.dir))
     s = find_shot(data, args.shot)
+    if args.status is not None and args.status not in ("待核", "候选", "定稿"):
+        print("状态须为待核、候选或定稿", file=sys.stderr)
+        sys.exit(2)
     if not s:
         print(f"未找到：{args.shot}（可用 list 查看）")
         sys.exit(2)
@@ -133,28 +178,37 @@ def cmd_set(args):
     if args.refs is not None:
         s["refs"] = [x for x in args.refs.split(";") if x]
     save(mf, data)
-    print(f"已更新 {s['shot']}：version={s['script_version']} scene={s.get('scene_state','') or '-'} status={s['status']}")
+    print(f"已更新 {s['shot']}：version={s.get('script_version') or '-'} scene={s.get('scene_state','') or '-'} status={s['status']}")
 
 
 def cmd_list(args):
     _, data = load_dir(Path(args.dir))
     print(f"批次 {data.get('batch','')}  脚本版本 {data.get('script_version','')}  更新 {data.get('updated','')}")
-    for s in data["shots"]:
-        print(f"  {s['order']:>2}  {s['shot']:<24} {s['status']:<4} v={s['script_version'] or '-':<6} scene={s.get('scene_state','') or '-':<16} {s['mtime']}  refs={len(s['refs'])}")
+    for i, s in enumerate(data["shots"], 1):
+        print(f"  {s.get('order', i):>2}  {s['shot']:<24} {s['status']:<4} "
+              f"v={s.get('script_version') or '-':<6} scene={s.get('scene_state') or '-':<16} "
+              f"{s.get('mtime', '')}  refs={len(s.get('refs') or [])}")
 
 
-def cmd_verify(args):
-    d = Path(args.dir)
-    mf, data = load_dir(d)
-    expect = args.expect_version or data.get("script_version") or ""
-    expect_scene = args.expect_scene or data.get("scene_state") or ""
+def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
+    """同源检查由 CLI 和接缝底账共用，保留非阻断警告。"""
+    expect = version or data.get("script_version") or ""
+    expect_scene = scene or data.get("scene_state") or ""
     issues, warns = [], []
+    if not data["shots"]:
+        issues.append("清单为空，没有可核对的视频段")
+    seen = set()
     versions, scenes, hashes = {}, {}, {}
     for s in data["shots"]:
         fp = d / s["file"]
-        if not fp.exists():
+        if s["shot"] in seen:
+            issues.append(f"镜号重复：{s['shot']}")
+        seen.add(s["shot"])
+        if ".." in Path(s["file"]).parts or Path(s["file"]).anchor:
+            issues.append(f"文件路径须相对清单目录：{s['shot']} → {s['file']}")
+        elif not fp.is_file():
             issues.append(f"文件缺失：{s['shot']} → {s['file']}")
-        v = s["script_version"] or "(未记)"
+        v = s.get("script_version") or "(未记)"
         versions.setdefault(v, []).append(s["shot"])
         if s["status"] != "定稿":
             issues.append(f"非定稿：{s['shot']}（{s['status']}）")
@@ -168,9 +222,8 @@ def cmd_verify(args):
         h = s.get("prompt_sha256") or ""
         if h:
             hashes.setdefault(h, []).append(s["shot"])
-    print(f"清单 {mf}  批次 {data.get('batch','')}  共 {len(data['shots'])} 段")
-    print("版本分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in versions.items()))
-    print("场景 state 分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in scenes.items()))
+    if len(versions) > 1:
+        issues.append("脚本版本不一致：" + "、".join(versions))
     if len(scenes) > 1:
         issues.append("场景 state 不一致（混用两版场景即混源）：" +
                       "；".join(f"{v}×{len(vs)}" for v, vs in scenes.items()))
@@ -180,19 +233,40 @@ def cmd_verify(args):
     if len(hashes) > 1:
         detail = "；".join(f"{h}×{len(vs)}" for h, vs in hashes.items())
         issues.append(f"提示词内容不一致（同名不同内容，版号相同但正文已改）：{detail}")
-    elif hashes:
-        print("提示词哈希分布：" + "；".join(f"{h}×{len(vs)}" for h, vs in hashes.items()))
-    if args.expect_prompt_sha:
+    if prompt_sha:
         for h, vs in hashes.items():
-            if h != args.expect_prompt_sha:
-                issues.append(f"提示词哈希不符：{h}（{len(vs)} 段）期望 {args.expect_prompt_sha}")
+            if h != prompt_sha:
+                issues.append(f"提示词哈希不符：{h}（{len(vs)} 段）期望 {prompt_sha}")
     if no_hash:
         msg = f"未记提示词哈希（{len(no_hash)} 段），无法验证内容同源：" + "、".join(no_hash[:5])
-        if args.strict_hash:
+        if strict_hash:
             issues.append(msg + "（--strict-hash）")
         else:
             warns.append(msg)
 
+    findings = [{"level": level, "rule": "manifest", "msg": msg}
+                for level, messages in (("FAIL", issues), ("WARN", warns)) for msg in messages]
+    return {"ok": not issues, "findings": findings,
+            "summary": {"total": len(findings), "fail": len(issues), "warn": len(warns)},
+            "versions": versions, "scenes": scenes, "hashes": hashes}
+
+
+def cmd_verify(args):
+    d = Path(args.dir)
+    mf, data = load_dir(d)
+    result = verify(d, data, version=args.expect_version, scene=args.expect_scene,
+                    prompt_sha=args.expect_prompt_sha, strict_hash=args.strict_hash)
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if not result["ok"]:
+            sys.exit(1)
+        return
+    print(f"清单 {mf}  批次 {data.get('batch','')}  共 {len(data['shots'])} 段")
+    for name, key in (("版本", "versions"), ("场景 state ", "scenes"), ("提示词哈希", "hashes")):
+        if result[key]:
+            print(name + "分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in result[key].items()))
+    issues = [f["msg"] for f in result["findings"] if f["level"] == "FAIL"]
+    warns = [f["msg"] for f in result["findings"] if f["level"] == "WARN"]
     if warns:
         print("\n警告：" + str(len(warns)) + " 项——")
         for w in warns:
@@ -203,9 +277,10 @@ def cmd_verify(args):
             print("  -", it)
         sys.exit(1)
     print("\n同源核对：通过（全部定稿、版本一致、场景 state 一致、文件在位"
-          + ("、提示词内容一致" if hashes else "") + "）")
+          + ("、提示词内容一致" if result["hashes"] and not warns else "") + "）")
 
 
+@_locked
 def cmd_backfill(args):
     """从分镜 JSON 抽每镜提示词，回填 prompt_sha256——存量项目补哈希用。"""
     mf, data = load_dir(Path(args.dir))
@@ -408,12 +483,13 @@ def main():
     p4.add_argument("dir"); p4.add_argument("--expect-version", default="")
     p4.add_argument("--expect-scene", default="", help="期望的场景 state")
     p4.add_argument("--expect-prompt-sha", default="", help="期望的提示词哈希")
+    p4.add_argument("--json", action="store_true")
     p4.add_argument("--strict-hash", action="store_true",
                     help="无哈希升级为错误（已全量回填的项目用）")
     p6 = sub.add_parser("backfill-hash", help="从分镜 JSON 回填提示词哈希")
     p6.add_argument("dir"); p6.add_argument("--backfill-hash", required=True,
                                             help="分镜 JSON 路径")
-    p5 = sub.add_parser("selftest", help="自检")
+    sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
     if args.cmd == "init":
         cmd_init(args)
@@ -429,6 +505,7 @@ def main():
         selftest()
     else:
         ap.print_help()
+        sys.exit(2)
 
 
 if __name__ == "__main__":

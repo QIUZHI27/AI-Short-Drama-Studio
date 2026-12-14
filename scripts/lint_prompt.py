@@ -285,7 +285,7 @@ def selftest() -> int:
     return 0 if ok else 1
 
 
-def main() -> int:
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="提示词词层机检（只读）")
     ap.add_argument("--script", help="分镜脚本 md 路径")
     ap.add_argument("--text", help="单条提示词 txt/md 路径")
@@ -295,7 +295,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true", help="跑内置样例验证判别力")
     ap.add_argument("--quiet", action="store_true", help="只输出问题与结论")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()

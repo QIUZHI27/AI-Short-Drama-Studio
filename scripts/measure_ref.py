@@ -537,6 +537,8 @@ def main():
     p3.add_argument("--json", action="store_true")
     sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
+    if args.cmd == "selftest":
+        sys.exit(selftest())
     if args.cmd == "probe":
         sys.exit(cmd_probe(args))
     elif args.cmd == "diff":
@@ -545,6 +547,7 @@ def main():
         sys.exit(cmd_spec(args))
     else:
         ap.print_help()
+        sys.exit(2)
 
 
 if __name__ == "__main__":

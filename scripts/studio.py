@@ -10,7 +10,7 @@
 用法:
     python studio.py init <项目目录> [--title 标题] [--episodes N] [--aspect 9:16] [--model seedance-2.5]
     python studio.py status <项目目录> [--json] [--impact @素材名]
-    python studio.py check <项目目录> [--json]
+    python studio.py check <项目目录> [--jobs 1..8] [--json]
     python studio.py board <项目目录> [--out 看板.html]
     python studio.py selftest
 
@@ -45,15 +45,21 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+
+if __package__:
+    from .state_io import write_json
+else:
+    from state_io import write_json
 
 HERE = Path(__file__).resolve().parent
 STUDIO_NAME = "studio.json"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 SB_EXTS = {".json"}
 # 分镜目录里的非分镜 JSON：账本/清单/派生索引都不当分镜校验（2026-12-06）
-NON_STORYBOARD_JSON = {"_manifest.json", "_ledger.json", "_impact.json", "_inputs.json"}
+NON_STORYBOARD_JSON = {"studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 EP_RE = re.compile(r"^第(\d+)集$")
 CONFIG_DEFAULTS = {
@@ -282,13 +288,15 @@ def episode_dirs(root: Path):
 
 
 def episode_nums(root: Path, cfg=None):
-    """集号来源：v3 从 02_script/第N集 取；v2 从项目根 第N集 取。
+    """集号来源：v3 取剧本、分镜和提示词目录的并集；v2 从项目根 第N集 取。
 
     两处都有时取并集，避免刚迁移到一半的项目漏集。
     """
     nums = {n for n, _ in episode_dirs(root)}
     if detect_layout(root, cfg) == "v3":
-        nums |= {n for n, _ in episode_dirs(root / resolve_layout(root, cfg)["script"])}
+        names = resolve_layout(root, cfg)
+        for key in ("script", "shots", "prompts"):
+            nums.update(n for n, _ in episode_dirs(root / names[key]))
     return sorted(nums)
 
 
@@ -355,15 +363,26 @@ def shots_dir(root: Path, cfg, d):
     return d["script"] / "分镜"
 
 
+class ConfigError(ValueError):
+    """已有配置无法使用，禁止静默切换到默认工程。"""
+
+
 def load_config(root: Path):
     cfg = dict(CONFIG_DEFAULTS)
     f = root / STUDIO_NAME
     if f.is_file():
         try:
-            cfg.update(json.loads(f.read_text(encoding="utf-8-sig")))
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"警告：{STUDIO_NAME} 无法解析（{e}），按默认配置继续")
-    if not f.is_file():
+            data = json.loads(f.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or data.get("form", "drama") not in FORMS:
+                raise ValueError("需要 JSON 对象，form 仅支持 drama / short / replica")
+            cfg.update(data)
+            for key in ("schema", "episodes"):
+                cfg[key] = int(cfg[key] or 0)
+            if cfg.get("scene_plate") and not isinstance(cfg["scene_plate"], str):
+                raise ValueError("scene_plate 须为路径字符串")
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            raise ConfigError(f"请先修复 {f}：{exc}") from exc
+    else:
         cfg["form"] = detect_form_by_dirs(root) or "drama"
     if not cfg.get("title"):
         cfg["title"] = root.name
@@ -372,8 +391,7 @@ def load_config(root: Path):
 
 def save_config(root: Path, cfg: dict):
     f = root / STUDIO_NAME
-    f.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
-                 encoding="utf-8", newline="\n")
+    write_json(f, cfg)
     return f
 
 
@@ -396,10 +414,8 @@ def list_files(d: Path, exts):
 
 def storyboard_jsons(shots: Path):
     """分镜 JSON：v3 在 05_shots/第N集/，v2 在 第N集/分镜/。传目录即可。"""
-    d = shots if shots.name != "分镜" else shots
-    if not d.is_dir():
-        return []
-    return [p for p in d.glob("*.json") if p.name not in NON_STORYBOARD_JSON]
+    return sorted(p for p in shots.glob("*.json")
+                  if p.name not in NON_STORYBOARD_JSON and p.is_file())
 
 
 def short_storyboard_root(root: Path, cfg=None):
@@ -412,8 +428,8 @@ def short_storyboard_root(root: Path, cfg=None):
         dirs.append(root / "07_分镜")  # v2 老结构回退
     for d in dirs:
         if d.is_dir():
-            out += [p for p in d.glob("*.json") if p.name not in NON_STORYBOARD_JSON]
-            out += [p for p in d.glob("*.md")]
+            out += storyboard_jsons(d)
+            out += sorted(d.glob("*.md"))
     script = root / SCRIPT_NAMES["short"]
     if not script.is_file() and detect_layout(root, cfg) == "v3":
         script = root / resolve_layout(root, cfg)["script"] / SCRIPT_NAMES["short"]
@@ -978,15 +994,12 @@ def cost_summary(root: Path):
 
     台账不是门禁，是账本：只读、只汇总，不写盘、不判失败。
     """
-    sys.path.insert(0, str(HERE))
-    try:
-        from task_ledger import load_events, fold_state, summarize
-    except ImportError:
-        return None
-    events, bad = load_events(root)
-    if not events and not bad:
-        return None
-    return summarize(fold_state(events), bad)
+    if __package__:
+        from .task_ledger import load_state, summarize
+    else:
+        from task_ledger import load_state, summarize
+    state, bad = load_state(root)
+    return summarize(state, bad) if state or bad else None
 
 
 def print_status_replica(info):
@@ -1044,13 +1057,19 @@ def print_status(info):
         print("入口：全流程从 01 起；手上已有资料就从能支持的那段进，不必补前序。")
     c = info.get("cost")
     if c:
-        line = (f"成本：已花 {c['spent']:.0f} 分 · "
-                f"失败重抽 {c['wasted']:.0f} 分（占 {c['waste_ratio']*100:.1f}%）")
+        if __package__:
+            from .task_ledger import budget_warning
+        else:
+            from task_ledger import budget_warning
+        line = (f"成本：合计 {c['total_credits']:.0f} 分 · 成功 {c['spent']:.0f} 分 · "
+                f"失败重抽 {c['wasted']:.0f} 分（占 {c['waste_share']*100:.1f}%）")
         if c["pending"]:
             line += f" · 待回执 {c['pending']} 镜"
         print("\n" + line)
-        if c["waste_ratio"] > 0.10:
-            print("  警告：浪费占比超过 10% 重生预算，先查素材与提示词的系统性问题")
+        if warning := budget_warning(c):
+            print("  " + warning)
+        if c["bad_lines"]:
+            print(f"  警告：{c['bad_lines']} 条异常记录未计入，请核对台账")
     if info["warnings"]:
         print("\n改稿提示：")
         for w in info["warnings"]:
@@ -1085,18 +1104,21 @@ def load_novel_index(root: Path):
         return None
 
 
-def run_check(root: Path):
-    cfg = load_config(root)
+def run_check(root: Path, jobs=4, cfg=None):
+    root = root.resolve()
+    cfg = load_config(root) if cfg is None else cfg
     form = cfg.get("form") or "drama"
     paths = layout_paths(root, cfg)
     us = units(root, cfg)
     checks = []
     py = sys.executable
+    seen_boards = set()
 
     for u in us:
         # 剧本路径给 validate_storyboard 做 C11 场景覆盖对账（同集剧本同目录）
         script_for_c11 = u["script"] if u["script"].is_file() else None
         for sb in storyboard_jsons(u["sbd"]):
+            seen_boards.add(sb)
             cmd = [py, str(HERE / "validate_storyboard.py"), str(sb), "--no-log", "--json"]
             if script_for_c11:
                 cmd += ["--script", str(script_for_c11)]
@@ -1111,7 +1133,7 @@ def run_check(root: Path):
                                 "--line", "general", "--json"]))
     if form == "short":
         for sb in short_storyboard_root(root, cfg):
-            if sb.suffix.lower() == ".json":
+            if sb.suffix.lower() == ".json" and sb not in seen_boards:
                 checks.append((f"validate_storyboard {sb.relative_to(root)}",
                                [py, str(HERE / "validate_storyboard.py"), str(sb),
                                 "--no-log", "--json"]))
@@ -1122,6 +1144,8 @@ def run_check(root: Path):
 
     # 剧本段门禁：结构、占位、@清单、台词时长预算
     if form == "drama":
+        if not us:
+            checks.append(("check_script 未找到任何集目录", None))
         for u in us:
             f = u["script"]
             if f.is_file():
@@ -1132,10 +1156,10 @@ def run_check(root: Path):
                                None))
 
     for u in us:
-        d = u["sbd"]
-        if (d / "_manifest.json").is_file():
-            checks.append((f"manifest verify {d.relative_to(root)}",
-                           [py, str(HERE / "manifest.py"), "verify", str(d)]))
+        for d in (u["sbd"], u["sbd"] / "视频段"):
+            if (d / "_manifest.json").is_file():
+                checks.append((f"manifest verify {d.relative_to(root)}",
+                               [py, str(HERE / "manifest.py"), "verify", str(d), "--json"]))
 
     plate = cfg.get("scene_plate")
     if plate:
@@ -1172,49 +1196,112 @@ def run_check(root: Path):
             stale_impact = ("_impact.json 已过期（分镜有更新）——"
                             f"重跑 python scripts/impact_graph.py build {root}")
 
-    results = []
-    for name, cmd in checks:
-        if cmd is None:
-            results.append({"name": name, "ok": False, "exit": 2, "findings": [],
-                            "output": "缺少必需文件"})
-            continue
-        try:
-            cp = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=180)
-            out = (cp.stdout or "") + (cp.stderr or "")
-            results.append({"name": name, "ok": cp.returncode == 0,
-                            "exit": cp.returncode,
-                            "findings": _parse_child_findings(cp.stdout or ""),
-                            "output": out.strip()[-1200:]})
-        except subprocess.TimeoutExpired:
-            results.append({"name": name, "ok": False, "exit": 124, "findings": [],
-                            "output": "超时（180s）"})
-        except OSError as e:
-            results.append({"name": name, "ok": False, "exit": 2, "findings": [],
-                            "output": str(e)})
+    results = _execute_checks(root, checks, jobs)
 
     passed = sum(1 for r in results if r["ok"])
     return {"project": str(root), "results": results,
-            "ok": all(r["ok"] for r in results) if results else True,
+            "ok": bool(results) and passed == len(results),
             "summary": {"total": len(results), "passed": passed,
                         "failed": len(results) - passed},
             "warnings": [stale_impact] if stale_impact else []}
 
 
-def _parse_child_findings(stdout):
-    """子脚本带 --json 时输出 {ok, findings[], summary}；解析出 findings 供 agent 直读。
+BATCH_CHECKS = {"validate_storyboard.py", "check_script.py", "lint_prompt.py"}
+MAX_BATCH = 32
 
-    解析失败返回 []（向后兼容：老脚本或非 JSON 输出），父层仍保留 output 原文兜底。
-    """
-    s = (stdout or "").strip()
-    if not s.startswith("{"):
-        return []
+
+def _execute_checks(root, checks, jobs):
+    """短任务复用进程，其余维持独立执行。按原计划下标还原报告顺序。"""
+    if jobs == 1 or len(checks) < 2:
+        return [_run_child(root, check) for check in checks]
+    grouped, batches = [], []
+    for i, (_, cmd) in enumerate(checks):
+        if cmd and Path(cmd[1]).name in BATCH_CHECKS:
+            grouped.append(i)
+        else:
+            batches.append([i])
+    if grouped:
+        # 预留一个槽位给全项目引用检查。小项目无需额外启动批处理进程。
+        lanes = max(1, jobs - int(bool(batches)))
+        size = min(MAX_BATCH, (len(grouped) + lanes - 1) // lanes)
+        batches.extend(grouped[i:i + size] for i in range(0, len(grouped), size))
+
+    def run(indices):
+        if len(indices) == 1:
+            return [_run_child(root, checks[indices[0]])]
+        return _run_batch(root, [checks[i] for i in indices])
+
+    results = [None] * len(checks)
+    with ThreadPoolExecutor(max_workers=min(jobs, len(batches))) as pool:
+        for indices, rows in zip(batches, pool.map(run, batches)):
+            for i, row in zip(indices, rows, strict=True):
+                results[i] = row
+    return results
+
+
+def _run_batch(root, checks):
+    """每个物理行一条回执。进程中断保留已完成项，剩余项退回独立只读检查。"""
+    requests = [(Path(cmd[1]).name, cmd[2:]) for _, cmd in checks]
+    timed_out = False
     try:
-        data = json.loads(s)
-    except (json.JSONDecodeError, ValueError):
-        return []
-    got = data.get("findings")
-    return got if isinstance(got, list) else []
+        child = subprocess.run([sys.executable, str(HERE / "check_worker.py"), "--stdin"],
+                               cwd=str(root), input=json.dumps(requests).encode("ascii"),
+                               capture_output=True, timeout=180)
+        output = child.stdout
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or b""
+        timed_out = True
+    except OSError:
+        output = b""
+
+    results = []
+    for (name, cmd), line in zip(checks, output.splitlines()):
+        try:
+            code, stdout, stderr = json.loads(line)
+            if type(code) is not int or not isinstance(stdout, str) or not isinstance(stderr, str):
+                break
+        except (ValueError, TypeError):
+            break
+        results.append(_child_result(name, cmd, code, stdout, stderr))
+    if timed_out and len(results) < len(checks):
+        results.append(_failed(checks[len(results)][0], 124, "批次超时（180s）"))
+    results.extend(_run_child(root, check) for check in checks[len(results):])
+    return results
+
+
+def _failed(name, code, message):
+    return {"name": name, "ok": False, "exit": code, "findings": [], "output": message}
+
+
+def _run_child(root, check):
+    name, cmd = check
+    if cmd is None:
+        return _failed(name, 2, "缺少必需文件")
+    try:
+        cp = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=180)
+    except subprocess.TimeoutExpired:
+        return _failed(name, 124, "超时（180s）")
+    except OSError as exc:
+        return _failed(name, 2, str(exc))
+
+    return _child_result(name, cmd, cp.returncode, cp.stdout or "", cp.stderr or "")
+
+
+def _child_result(name, cmd, code, stdout, stderr):
+    output = (stdout + stderr).strip()[-1200:]
+    findings = []
+    if "--json" in cmd and code in (0, 1):
+        try:
+            data = json.loads(stdout)
+        except ValueError:
+            data = None
+        if (not isinstance(data, dict) or not isinstance(data.get("findings"), list)
+                or data.get("ok") is not (code == 0)):
+            return _failed(name, 4, f"子检查返回的 JSON 无效或与退出码不一致：{output}")
+        findings = data["findings"]
+    return {"name": name, "ok": code == 0, "exit": code,
+            "findings": findings, "output": output}
 
 
 def print_check(res):
@@ -1577,10 +1664,17 @@ def route_request(request, root=None):
                           entry="swap_project.py status" if existing else "swap_project.py init",
                           required=[] if existing else ["源视频", "1–6 张替换参考图"])
         skill = result["skill"]
-        base = Path.home() / ".agents" / "skills" / skill
-        target = base / "SKILL.md" if result["entry"] == "SKILL.md" else base / "scripts" / result["entry"].split()[0]
-        if target.is_file():
-            result["executor"] = str(target)
+        # 优先使用同一安装目录中的依赖，再查两个全局目录。
+        roots = [Path.home() / folder / "skills" for folder in (".agents", ".codex")]
+        if HERE.parent.parent.name == "skills":
+            roots.insert(0, HERE.parent.parent)
+        entry = result["entry"]
+        relative = Path("SKILL.md") if entry == "SKILL.md" else Path("scripts") / entry.split()[0]
+        for directory in dict.fromkeys(roots):
+            target = directory / skill / relative
+            if target.is_file():
+                result["executor"] = str(target)
+                break
         else:
             result["dependency"] = f"请从当前技能目录定位 {skill}，未安装时停止并报告"
         return result
@@ -1634,7 +1728,7 @@ def init_replica_hint(root: Path):
 
 def cmd_init(args):
     root = Path(args.root).resolve()
-    form = args.form
+    form = args.form or "drama"
 
     # 复刻形态不走七目录：目录由外部技能 init 建立（2026-12-06）
     if form == "replica":
@@ -1741,8 +1835,7 @@ def cmd_init(args):
             data = build_index(src)
             out = root / "_novel" / "index.json"
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-                           encoding="utf-8", newline="\n")
+            write_json(out, data)
             n = sum(len(c.get("points") or []) for c in data["chapters"])
             print(f"原著索引：{data['chapter_count']} 章 · {data['chars']} 字 · "
                   f"情节点 {n} 个 → {out.relative_to(root)}")
@@ -1760,17 +1853,18 @@ def cmd_status(args):
     if getattr(args, "impact", ""):
         sys.path.insert(0, str(HERE))
         try:
-            from impact_graph import load_impact, build, query, format_query
+            from impact_graph import load_impact, query, format_query
         except ImportError as e:
             print(f"影响面模块不可用：{e}")
             return 2
         data = load_impact(root)
         if data is None:
-            print(f"未找到 _impact.json，先建索引：python scripts/impact_graph.py build {root}")
+            print(f"_impact.json 缺失或损坏，请重建索引：python scripts/impact_graph.py build {root}")
             return 2
         res = query(data, args.impact)
         if res is None:
-            print(f"未找到引用：{args.impact}（刚改过分镜则先重跑 impact_graph build）")
+            msg = f"未找到引用：{args.impact}（刚改过分镜则先重跑 impact_graph build）"
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False) if args.json else msg)
             return 1
         print(format_query(res) if not args.json
               else json.dumps(res, ensure_ascii=False, indent=2))
@@ -1794,13 +1888,20 @@ def cmd_check(args):
     has_cfg = (root / STUDIO_NAME).is_file()
     if cfg.get("form") == "replica" or (
             not has_cfg and cfg.get("form") != "short" and detect_replica(root)):
+        if args.json:
+            print(json.dumps({"project": str(root), "form": "replica", "skipped": True,
+                              "ok": None, "results": [],
+                              "summary": {"total": 0, "passed": 0, "failed": 0},
+                              "warnings": ["复刻由外部技能和人工审核，本次未执行十段机检"]},
+                             ensure_ascii=False, indent=2))
+            return 0
         print(f"视频复刻项目：{root}")
         print("复刻不走十段机检。可用的检查：")
         print("  python scripts/ledger_check.py <目录>     # 若项目内有 _ledger.json")
         print("  python scripts/input_freeze.py check <目录>  # 输入快照一致性")
         print("切片质量、一采像不像、接缝是否达标由外部技能与人工审核判定。")
         return 0
-    res = run_check(root)
+    res = run_check(root, jobs=getattr(args, "jobs", 4), cfg=cfg)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -2157,7 +2258,8 @@ def selftest():
         with contextlib.redirect_stdout(buf):
             print_status(info)
         out = buf.getvalue()
-        assert "成本：已花 130 分" in out, out
+        assert c["total_credits"] == 260 and c["waste_share"] == 0.5, c
+        assert "成本：合计 260 分 · 成功 130 分" in out, out
         assert "失败重抽 130 分" in out, out
         assert "超过 10% 重生预算" in out, out
         assert ledger_path(root).is_file()
@@ -2428,6 +2530,8 @@ def main():
     p_check = sub.add_parser("check", help="跑分镜、引用、清单、场景板与短端口播预算机检")
     p_check.add_argument("root")
     p_check.add_argument("--json", action="store_true")
+    p_check.add_argument("--jobs", type=int, choices=range(1, 9), default=4,
+                         help="只读机检并发数，默认 4，设为 1 串行执行")
 
     p_board = sub.add_parser("board", help="生成单文件 HTML 工作室看板")
     p_board.add_argument("root")
@@ -2458,4 +2562,8 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    main()
+    try:
+        main()
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(2)
