@@ -26,10 +26,10 @@
   },
   "backend": {
     "id": "local-wenwu-shuangquan-v2",
-    "name": "R2-H3-文武双全v2",
+    "name": "街区滑板 · 历史 H3 工作流（已移除）",
     "kind": "local_comfyui",
     "address": "http://127.0.0.1:8188",
-    "workflow_path": "D:/ComfyUI-aki-v3.2/ComfyUI/user/default/workflows/R2-H3-文武双全v2.json",
+    "workflow_path": null,
     "workflow_sha256": null,
     "profile": {
       "prompt_node": "267",
