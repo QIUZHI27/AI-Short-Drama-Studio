@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "shots": [
+    {
+      "unit": "第1集",
+      "shot": "01",
+      "scene": "木匣",
+      "entry": {
+        "prop.铜钥匙.position": "桌面刻痕左侧",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "events": {
+        "prop.铜钥匙.position": "林舟右手沿桌面向右移，再提起铜钥匙",
+        "prop.铜钥匙.holder": "林舟右手沿桌面向右移，再提起铜钥匙",
+        "prop.铜钥匙.hand": "林舟右手沿桌面向右移，再提起铜钥匙"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔前方",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "right"
+      }
+    }
+  ]
+}

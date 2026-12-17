@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "language": "en",
+  "subject": "Lin's right sleeve has a single row of white stitching.",
+  "scene": "A small wooden box sits on the right side of a scarred tabletop.",
+  "beats": [
+    {"action": "Lin pinches the bow of a brass key between the thumb and index finger of his right hand and slides the key to the right."},
+    {"action": "His wrist lifts as the teeth pass a scratch in the wood.", "dialogue": "Lin whispers “等一下。”", "end_state": "The teeth stop just short of the keyhole, leaving a thin gap."}
+  ],
+  "camera": "A stationary close-up at table height keeps the teeth in focus.",
+  "light": "Light from a window on the left casts a short shadow under the teeth."
+}

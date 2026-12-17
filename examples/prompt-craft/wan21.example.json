@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "model": "Wan2.1",
+  "model_version": "2.1",
+  "provider": "Wan-Video/Wan2.1@9737cba9c1c3c4d04b33fcad41c111989865d315",
+  "width": 832,
+  "height": 480,
+  "frames": 81,
+  "fps": 16,
+  "seed": 42,
+  "prompt": "茶棚内，顾寒用右手食指轻叩粗瓷碗的缺口，碗里水纹推开油灯的倒影。固定近景，食指停在缺口旁，灯影渐渐合拢。",
+  "parameters": {
+    "task": "t2v-1.3B",
+    "size": "832*480",
+    "use_prompt_extend": false
+  }
+}

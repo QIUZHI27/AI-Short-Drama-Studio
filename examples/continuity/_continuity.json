@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "shots": [
+    {
+      "unit": "第1集",
+      "shot": "1",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第1集/sb.json",
+      "source_sha256": "927b5741ae69a7d7a9f945ce28477d106c326c9bc62f918b3077f59239dcb9be",
+      "entry": {
+        "prop.铜钥匙.position": "桌面",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "events": {},
+      "exit": {
+        "prop.铜钥匙.position": "桌面",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第1集",
+      "shot": "2",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第1集/sb.json",
+      "source_sha256": "e9032e4fcd4563883753f33d4d069fd4cbf02951d00c5fb21a2a2bde50a0dc28",
+      "entry": {
+        "prop.铜钥匙.position": "桌面",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "events": {
+        "prop.铜钥匙.position": "林舟右手从桌面拿起钥匙",
+        "prop.铜钥匙.holder": "林舟右手从桌面拿起钥匙",
+        "prop.铜钥匙.hand": "林舟右手从桌面拿起钥匙"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "匣前",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "right"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第1集",
+      "shot": "3",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第1集/sb.json",
+      "source_sha256": "2cf1f4c0a8bce519b22a88c7395edee8ec68abf9dc9e01314135ba793d2cd4fb",
+      "entry": {
+        "prop.铜钥匙.position": "匣前",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "right"
+      },
+      "events": {
+        "prop.铜钥匙.hand": "右手要按稳匣盖，林舟把钥匙换到左手"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "匣前",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第1集",
+      "shot": "4",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第1集/sb.json",
+      "source_sha256": "8f1c1af0aa95a63ac071bb4f1c9fbe86b4a93f3648856f7ba51859f9cf054a08",
+      "entry": {
+        "prop.铜钥匙.position": "匣前",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "events": {
+        "prop.铜钥匙.position": "林舟左手把钥匙插进锁孔"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第2集",
+      "shot": "1",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第2集/sb.json",
+      "source_sha256": "b6f72f3195d6c70d0a519e848dc89c65d391d8e62ab6b052f8fb4e0f1cbc5fc4",
+      "entry": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "锁闭",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "events": {
+        "prop.木匣.state": "林舟左手转动钥匙，锁舌缩回"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "已解锁，盖合",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第2集",
+      "shot": "2",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第2集/sb.json",
+      "source_sha256": "e58ce3ff2c7b5b59f6f1633e993f48d6ae6fe9f0eb7b6215ec0dcbcd9d5e6c50",
+      "entry": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "已解锁，盖合",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "events": {
+        "prop.木匣.state": "林舟右手掀开匣盖"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "敞开",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第2集",
+      "shot": "3",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第2集/sb.json",
+      "source_sha256": "add431216d7710762bdbab3afa62ccdf702eb9c3144646bd193aa36a76d89bba",
+      "entry": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "敞开",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "林舟",
+        "prop.铜钥匙.hand": "left"
+      },
+      "events": {
+        "prop.铜钥匙.holder": "林舟松开钥匙去拿信封",
+        "prop.铜钥匙.hand": "林舟松开钥匙去拿信封"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "敞开",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "jumps": {}
+    },
+    {
+      "unit": "第2集",
+      "shot": "4",
+      "scene": "S1",
+      "track": "main",
+      "source": "07_分镜/第2集/sb.json",
+      "source_sha256": "fc96e2e4f6e6729486fdb00defad0c31bfe6930c436acad47c7c38c4528a59f6",
+      "entry": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "敞开",
+        "prop.信封.position": "滚筒下",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "events": {
+        "prop.信封.position": "林舟从滚筒下抽出信封"
+      },
+      "exit": {
+        "prop.铜钥匙.position": "锁孔内",
+        "prop.木匣.state": "敞开",
+        "prop.信封.position": "林舟左手",
+        "prop.铜钥匙.holder": "none",
+        "prop.铜钥匙.hand": "none"
+      },
+      "jumps": {}
+    }
+  ]
+}

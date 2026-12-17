@@ -20,7 +20,7 @@ def check_one(tool, args):
     elif (tool == "validate_storyboard.py" and args[1:3] == ["--no-log", "--json"]
           and (len(args) == 3 or (len(args) == 5 and args[3] == "--script"))):
         run = validate_storyboard.main
-    elif (tool == "lint_prompt.py" and args[:1] == ["--text"]
+    elif (tool == "lint_prompt.py" and args[:1] in (["--text"], ["--table"])
           and args[2:] == ["--line", "general", "--json"]):
         run = lint_prompt.main
     else:

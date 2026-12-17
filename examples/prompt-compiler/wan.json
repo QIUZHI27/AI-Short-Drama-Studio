@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "model": "Wan2.1",
+  "model_version": "2.1",
+  "provider": "Wan-Video/Wan2.1@9737cba9c1c3c4d04b33fcad41c111989865d315",
+  "width": 832,
+  "height": 480,
+  "fps": 16,
+  "frames": 65,
+  "seed": 8,
+  "parameters": {"task": "t2v-1.3B", "size": "832*480", "use_prompt_extend": false}
+}

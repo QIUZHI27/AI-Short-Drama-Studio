@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "model": "LTX-Video",
+  "model_version": "0.9.8",
+  "provider": "Lightricks/LTX-Video@50f0aef1297574a4b29acbdb874e3a363a6d5f2e",
+  "width": 960,
+  "height": 544,
+  "frames": 97,
+  "fps": 24,
+  "seed": 42,
+  "prompt": "顾寒右手捏住粗瓷碗的边缘，沿木桌缓缓推向对面的空座。磨损的碗底擦过桌面，在雨水中划出一道窄印。碗沿抵住桌板接缝时，他的手指松开，手背缩回画面左侧。固定近景，桌角的油灯在水面投下暖色倒影。",
+  "parameters": {
+    "pipeline_config": "configs/ltxv-13b-0.9.8-distilled.yaml"
+  }
+}

@@ -4,13 +4,13 @@
     "name": "QIUZHI27"
   },
   "metadata": {
-    "description": "AI 短剧 / 短视频 / 视频复刻工作室技能（三形态独立骨架 · 十段弹性路由 · 双轨审核）",
-    "version": "4.1.0"
+    "description": "AI 短剧与短视频工作室，支持小说改编、分镜提示词、连续性检查和实片审核，可对接视频复刻技能",
+    "version": "4.2.0"
   },
   "plugins": [
     {
       "name": "ai-short-drama-studio",
-      "description": "AI 短剧/短视频/视频复刻工作室：三种形态各自独立骨架（短剧 11 目录 / 短视频 6 目录 / 复刻九目录，零重名靠目录名判形态），十段弹性路由可从任意阶段进入，09 段双轨审核；39 个门禁脚本全带 selftest，成本/影响面/接缝/账本可量化",
+      "description": "从分集剧本到逐镜审片，可从任一制作阶段进入。支持跨集连续性检查，按 Seedance、Wan 和 LTX 编译提示词，追踪生成输入、回执与成本，用 CUDA 检查实片并对照两版盲评。",
       "source": "./",
       "strict": false,
       "skills": [

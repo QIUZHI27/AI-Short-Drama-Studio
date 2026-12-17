@@ -5,7 +5,7 @@
 升级为按引用算出的精确清单。这是工作室改稿回流表的代码化。
 
 数据来源（三份已存在的产物，不新建事实源）：
-  1. 分镜 JSON 的 prompts / prompt_text → 抽 @引用名 与 S-* 场景引用
+  1. 分镜 JSON 的静帧 prompt_text 与可选动态 video_prompt → 抽 @引用名 与 S-* 场景引用
   2. <项目>/_manifest.json → 每段对应的镜号与产物文件名
   3. <项目>/素材/ 与 场景板/ → 判断引用是否断链
 
@@ -85,7 +85,7 @@ def storyboard_files(shots_dir: Path):
 
 
 def extract_prompts(path: Path):
-    """从分镜 JSON 抽 {镜号: 提示词文本}。字段名各版本不一，按优先级取。"""
+    """从分镜 JSON 抽 {镜号: 提示词文本}，合并同镜静帧和动态引用，保留旧版字段。"""
     try:
         data = load(path)
     except (ValueError, OSError, RecursionError) as exc:
@@ -109,6 +109,11 @@ def extract_prompts(path: Path):
         text = "\n".join(str(p) for p in parts if p)
         if not text.strip():
             raise ValueError(f"{path} 第 {i} 镜缺少可索引的提示词")
+        if "video_prompt" in sh:
+            video = sh["video_prompt"]
+            if not isinstance(video, str) or not video.strip():
+                raise ValueError(f"{path} 镜号 {key} 的 video_prompt 须为非空文本")
+            text += "\n" + video
         out[key] = text
     return out
 
@@ -392,11 +397,9 @@ def selftest():
         assert "final_needs_recut" in res_sc
         # 3 断链入 orphans，不报错
         assert data["orphans"] == [], data["orphans"]
-        # ensure_ascii=False 必须写：默认 True 会把中文写成 unicode 转义序列，
-        # 逐字扫描的正则就匹配不到 @刀疤，自检会假阴（2026-12-06 修）
+        # 同镜的动态提示词可单独引入新素材。默认 JSON 转义应与中文直写得到一致结果。
         (ep / "分镜" / "sb2.json").write_text(json.dumps({"shots": [
-            {"shot_number": "组09", "prompt_text": "全景，@刀疤 入画。"}]},
-            ensure_ascii=False),
+            {"shot_number": "组09", "prompt_text": "全景，空门框。", "video_prompt": "@刀疤 入画。"}]}),
             encoding="utf-8")
         data2 = build(root)
         assert data2["orphans"] == ["@刀疤"], data2["orphans"]

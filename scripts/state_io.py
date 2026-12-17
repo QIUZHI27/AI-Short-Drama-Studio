@@ -59,7 +59,16 @@ def atomic_writer(path: Path):
             os.fsync(tmp.fileno())
         if mode is not None:
             os.chmod(tmp.name, mode)
-        os.replace(tmp.name, target)
+        # Windows 上只读句柄也可能短暂禁止替换。仅重试尚未成功的原子替换，
+        # 不重跑写入方逻辑，避免重复追加已落盘的事件。
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, None):
+            try:
+                os.replace(tmp.name, target)
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -72,7 +81,7 @@ def write_json(path: Path, data, *, indent=2):
 
 # 默认项目扫描只包含当前创作输入。显式传单文件时仍由各命令自行处理。
 EXCLUDED_DIRS = {".git", ".studio", ".tmp", "__pycache__", "_novel", "_refs", "_eval",
-                 "_reviews", "history", "废弃"}
+                 "_reviews", "_inputs", "history", "废弃"}
 
 
 def source_files(root: Path, extensions):

@@ -8,6 +8,7 @@
 
 用法：
   python scripts/manifest.py init <分镜目录> --batch demo [--script-version v1] [--scene-state S-01@day-crowd] [--force]
+  python scripts/manifest.py backfill-hash <分镜目录> --backfill-hash <分镜.json> [--by-order]
   python scripts/manifest.py set  <分镜目录> --shot "LOOK 01" --status 定稿 --script-version v1 --scene-state S-01@day-crowd
   python scripts/manifest.py list <分镜目录>
   python scripts/manifest.py verify <分镜目录> [--expect-version v21] [--expect-scene S-01@day-crowd] [--json]
@@ -17,7 +18,7 @@
   - 只维护元数据，不动视频文件；--status: 定稿/候选/待核（默认 待核）。
   - verify 检查：①同一提示词版本（或与 --expect-version 一致）②状态是否齐为定稿
     ③文件是否仍在目录中 ④场景 state 是否全片一致（混用两版场景即混源）
-    ⑤提示词内容哈希是否一致（防止改了提示词忘升版号造成假绿）；
+    ⑤默认校验整批提示词哈希，backfill-hash 绑定后逐镜对照分镜原文；
     输出不一致清单（退出码 1＝有问题）。
   - script_version 是人手填的标签，不绑定提示词正文；prompt_sha256 才是内容指纹。
     老清单无该字段时降级为警告，不阻断（--strict-hash 可升级为错误）。
@@ -25,18 +26,21 @@
 import argparse
 import hashlib
 import json
+import os
 import re
-import sys
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
 
 if __package__:
-    from .state_io import write_json, write_lock
+    from .state_io import source_files, write_json, write_lock
+    from .validate_storyboard import load as load_storyboard
 else:
-    from state_io import write_json, write_lock
+    from state_io import source_files, write_json, write_lock
+    from validate_storyboard import load as load_storyboard
 
 MANIFEST_NAME = "_manifest.json"
 
@@ -63,6 +67,76 @@ def prompt_hash(text: str) -> str:
     return hashlib.sha256(normalize_prompt(text).encode("utf-8")).hexdigest()[:12]
 
 
+def _storyboard_hashes(d, source, field):
+    """只读取清单同目录的分镜 JSON。视频段目录还允许使用上一级的分镜。"""
+    if field not in ("video_prompt", "prompt_text"):
+        raise ValueError("未知的提示词字段")
+    if not isinstance(source, str) or not source:
+        raise ValueError("缺少分镜来源 prompt_source")
+    directory = d.resolve()
+    name = source
+    if directory.name == "视频段" and source.startswith("../"):
+        directory = directory.parent
+        name = source[3:]
+    if (not re.fullmatch(r"[^/\\:\0]+\.json", name, re.IGNORECASE)
+            or name.casefold() == MANIFEST_NAME):
+        raise ValueError("分镜来源须是同目录的 JSON 文件名，视频段目录也可用 ../文件名.json")
+    sb = directory / name
+    if sb.is_symlink() or not sb.is_file() or sb.resolve().parent != directory:
+        raise ValueError(f"分镜来源缺失或为外部链接：{source}")
+    payload = load_storyboard(sb)
+    shots = payload.get("shots") if isinstance(payload, dict) else None
+    if not isinstance(shots, list) or not shots:
+        raise ValueError(f"{source} 缺少非空 shots 数组")
+    hashes = {}
+    for i, row in enumerate(shots, 1):
+        if not isinstance(row, dict) or not row:
+            raise ValueError(f"{source} 第 {i} 镜须为非空对象")
+        key = row.get("shot_number", row.get("shot"))
+        if type(key) not in (int, str) or not str(key).strip():
+            raise ValueError(f"{source} 第 {i} 镜缺少有效镜号")
+        key = str(key).strip()
+        if key in hashes:
+            raise ValueError(f"{source} 镜号重复：{key}")
+        text = row.get(field) if field == "video_prompt" else row.get(field, row.get("prompt"))
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{source} 镜号 {key} 的 {field} 须为非空文本")
+        hashes[key] = prompt_hash(text)
+    return hashes
+
+
+def _order_key(row):
+    n = row.get("order")
+    return str(n) if type(n) is int and n > 0 else None
+
+
+def _bound_hashes(d, data):
+    """按已记录的绑定对照当前分镜。校验时不重新猜测镜号。"""
+    shots = data["shots"]
+    if not shots:
+        return {}
+    source = shots[0].get("prompt_source")
+    if any(s.get("prompt_source") != source for s in shots):
+        raise ValueError("逐镜清单混用了不同的分镜来源")
+    field = data.get("prompt_field", "prompt_text")
+    return _match_hashes(shots, source, _storyboard_hashes(d, source, field))
+
+
+def _match_hashes(shots, source, hashes):
+    bound, used = {}, set()
+    for s in shots:
+        key = s.get("prompt_shot")
+        if not isinstance(key, str) or key not in hashes:
+            raise ValueError(f"{s['shot']} 绑定的分镜号缺失：{source}#{key}")
+        if key not in (s["shot"], _order_key(s)):
+            raise ValueError(f"{s['shot']} 与绑定的分镜号 {key} 不符")
+        if key in used or s["shot"] in bound:
+            raise ValueError(f"重复绑定：{s['shot']} → {source}#{key}")
+        used.add(key)
+        bound[s["shot"]] = hashes[key]
+    return bound
+
+
 def read_manifest(d: Path):
     mf = d / MANIFEST_NAME
     data = json.loads(mf.read_text(encoding="utf-8-sig"))
@@ -76,6 +150,47 @@ def read_manifest(d: Path):
                            for k in ("script_version", "scene_state", "prompt_sha256"))):
             raise ValueError(f"清单第 {i} 条字段无效：{mf}")
     return mf, data
+
+
+def trace_issues(root: Path, latest_successes):
+    """核对已存在的清单。与任务表按集和镜号或精确产物路径交叉查找。"""
+    root = root.resolve()
+    issues = []
+    by_file = {}
+    by_shot = {}
+    for row in latest_successes:
+        key = row["unit"], row["shot"]
+        path = root / row["artifact"]
+        if path in by_file:
+            other = by_file[path]
+            issues.append(f"{'/'.join(key)} 与 {other['unit']}/{other['shot']} 使用相同回执文件")
+        by_file[path] = by_shot[key] = row
+
+    for mf in source_files(root, (MANIFEST_NAME,)):
+        if mf.name != MANIFEST_NAME:
+            continue
+        folder = mf.parent.parent if mf.parent.name == "视频段" else mf.parent
+        unit = folder.parent.name if folder.name == "分镜" else folder.name
+        try:
+            if not mf.resolve().is_relative_to(root):
+                raise ValueError
+            _, data = read_manifest(mf.parent)
+        except (OSError, ValueError, RuntimeError):
+            issues.append(f"清单无法核对生成记录：{mf.relative_to(root)}")
+            continue
+        for shot in data["shots"]:
+            path = mf.parent / shot["file"]
+            row = by_shot.get((unit, shot["shot"])) or by_file.get(path)
+            if row is None:
+                continue
+            where = f"{row['unit']}/{row['shot']} 第 {row['attempt']} 次"
+            episode_mismatch = unit.startswith("第") and unit.endswith("集") and unit != row["unit"]
+            if episode_mismatch or shot["shot"] != row["shot"] or path != root / row["artifact"]:
+                issues.append(f"{where} 清单的集号、镜号或产物路径与回执不符")
+            expected = shot.get("prompt_sha256") or data.get("prompt_sha256")
+            if expected and expected != row["prompt_sha256"]:
+                issues.append(f"{where} 清单提示词与实际生成正文不符")
+    return issues
 
 
 def load_dir(d: Path):
@@ -168,13 +283,33 @@ def cmd_set(args):
     if not s:
         print(f"未找到：{args.shot}（可用 list 查看）")
         sys.exit(2)
+    old = s.get("prompt_sha256")
+    new = prompt_hash(args.prompt) if args.prompt is not None else old
+    if data.get("prompt_mode") == "per_shot":
+        if args.prompt_source is not None and args.prompt_source != s.get("prompt_source"):
+            print("逐镜清单不能单独更换分镜来源", file=sys.stderr)
+            sys.exit(3)
+        if args.prompt is not None or args.status == "定稿":
+            try:
+                expected = _bound_hashes(Path(args.dir), data)[s["shot"]]
+            except (OSError, ValueError, RecursionError) as exc:
+                print(f"分镜绑定无法核对：{exc}", file=sys.stderr)
+                sys.exit(3)
+            if new != expected:
+                print("提示词与绑定的分镜正文不符，请先核对当前镜号与生成版本", file=sys.stderr)
+                sys.exit(3)
+            if old != new:
+                if args.status not in (None, "待核"):
+                    print("提示词已变更，须先待核再定稿", file=sys.stderr)
+                    sys.exit(3)
+                s["status"] = "待核"
     for k, v in [("script_version", args.script_version), ("status", args.status),
                  ("note", args.note), ("scene_state", args.scene_state),
                  ("prompt_source", args.prompt_source)]:
         if v is not None:
             s[k] = v
     if args.prompt is not None:
-        s["prompt_sha256"] = prompt_hash(args.prompt)
+        s["prompt_sha256"] = new
     if args.refs is not None:
         s["refs"] = [x for x in args.refs.split(";") if x]
     save(mf, data)
@@ -194,13 +329,17 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
     """同源检查由 CLI 和接缝底账共用，保留非阻断警告。"""
     expect = version or data.get("script_version") or ""
     expect_scene = scene or data.get("scene_state") or ""
+    mode = data.get("prompt_mode", "batch")
     issues, warns = [], []
     if not data["shots"]:
         issues.append("清单为空，没有可核对的视频段")
-    seen = set()
+    seen, files = set(), set()
     versions, scenes, hashes = {}, {}, {}
     for s in data["shots"]:
         fp = d / s["file"]
+        if fp in files:
+            issues.append(f"视频重复登记：{s['file']}")
+        files.add(fp)
         if s["shot"] in seen:
             issues.append(f"镜号重复：{s['shot']}")
         seen.add(s["shot"])
@@ -221,6 +360,8 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
         # 提示词内容指纹：版号是人填标签，哈希才是内容；版号相同但哈希不同＝同名不同内容
         h = s.get("prompt_sha256") or ""
         if h:
+            if not re.fullmatch(r"[0-9a-f]{12}", h):
+                issues.append(f"提示词哈希格式无效：{s['shot']}（应为 SHA-256 前 12 位）")
             hashes.setdefault(h, []).append(s["shot"])
     if len(versions) > 1:
         issues.append("脚本版本不一致：" + "、".join(versions))
@@ -230,25 +371,44 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
 
     # 哈希核对
     no_hash = [s["shot"] for s in data["shots"] if not (s.get("prompt_sha256") or "")]
-    if len(hashes) > 1:
+    if mode == "per_shot":
+        try:
+            bound = _bound_hashes(d, data)
+        except (OSError, ValueError, RecursionError) as exc:
+            issues.append(f"分镜绑定无法核对：{exc}")
+        else:
+            for s in data["shots"]:
+                if s.get("prompt_sha256") != bound[s["shot"]]:
+                    issues.append(f"提示词与当前分镜正文不符：{s['shot']} → "
+                                  f"{s['prompt_source']}#{s['prompt_shot']}")
+    elif mode != "batch" or any("prompt_shot" in s for s in data["shots"]):
+        issues.append("清单提示词模式无效，逐镜绑定须声明 prompt_mode=per_shot")
+    elif len(hashes) > 1:
         detail = "；".join(f"{h}×{len(vs)}" for h, vs in hashes.items())
         issues.append(f"提示词内容不一致（同名不同内容，版号相同但正文已改）：{detail}")
-    if prompt_sha:
+    # 旧整批哈希在首次绑定时核对并保留。逐镜改稿后各镜可有不同正文。
+    initial_hash = data.get("prompt_sha256") if mode == "batch" else None
+    if initial_hash and prompt_sha and prompt_sha != initial_hash:
+        issues.append("指定的提示词哈希与清单记录的整批哈希冲突")
+    expected_hash = prompt_sha or initial_hash
+    if expected_hash:
         for h, vs in hashes.items():
-            if h != prompt_sha:
-                issues.append(f"提示词哈希不符：{h}（{len(vs)} 段）期望 {prompt_sha}")
-    if no_hash:
+            if h != expected_hash:
+                issues.append(f"提示词哈希不符：{h}（{len(vs)} 段）期望 {expected_hash}")
+    if no_hash and mode == "batch":
         msg = f"未记提示词哈希（{len(no_hash)} 段），无法验证内容同源：" + "、".join(no_hash[:5])
         if strict_hash:
             issues.append(msg + "（--strict-hash）")
         else:
             warns.append(msg)
 
-    findings = [{"level": level, "rule": "manifest", "msg": msg}
+    findings = [{"level": level, "rule": "manifest", "msg": msg,
+                 "file": MANIFEST_NAME, "line": 0, "fix": "核对镜号、定稿记录及实际生成来源"}
                 for level, messages in (("FAIL", issues), ("WARN", warns)) for msg in messages]
     return {"ok": not issues, "findings": findings,
             "summary": {"total": len(findings), "fail": len(issues), "warn": len(warns)},
-            "versions": versions, "scenes": scenes, "hashes": hashes}
+            "versions": versions, "scenes": scenes, "hashes": hashes, "prompt_mode": mode,
+            "prompt_field": data.get("prompt_field", "prompt_text") if mode == "per_shot" else None}
 
 
 def cmd_verify(args):
@@ -276,50 +436,55 @@ def cmd_verify(args):
         for it in issues:
             print("  -", it)
         sys.exit(1)
-    print("\n同源核对：通过（全部定稿、版本一致、场景 state 一致、文件在位"
-          + ("、提示词内容一致" if result["hashes"] and not warns else "") + "）")
+    checked = ("、逐镜提示词与分镜正文一致" if result["prompt_mode"] == "per_shot"
+               else "、提示词内容一致" if result["hashes"] and not warns else "")
+    print(f"\n同源核对：通过（全部定稿、版本一致、场景 state 一致、文件在位{checked}）")
 
 
 @_locked
 def cmd_backfill(args):
-    """从分镜 JSON 抽每镜提示词，回填 prompt_sha256——存量项目补哈希用。"""
-    mf, data = load_dir(Path(args.dir))
+    """全量确认镜号、来源和旧哈希后再原子写入，拒绝借回填改写历史。"""
+    d = Path(args.dir)
+    mf, data = load_dir(d)
     sb = Path(args.backfill_hash)
-    if not sb.is_file():
-        print(f"分镜 JSON 不存在：{sb}")
-        sys.exit(2)
     try:
-        payload = json.loads(sb.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        print(f"分镜 JSON 解析失败：{e}")
+        if not data["shots"]:
+            raise ValueError("清单为空")
+        mode = data.get("prompt_mode", "batch")
+        if mode not in ("batch", "per_shot"):
+            raise ValueError("清单提示词模式无效")
+        initial_hash = data.get("prompt_sha256") if mode == "batch" else None
+        source = Path(os.path.relpath(sb, d)).as_posix()
+        field = getattr(args, "prompt_field", None) or data.get("prompt_field", "prompt_text")
+        if data.get("prompt_mode") == "per_shot" and data.get("prompt_field", "prompt_text") != field:
+            raise ValueError("已有绑定不能通过回填切换提示词字段")
+        hashes = _storyboard_hashes(d, source, field)
+        same_source = (Path(source), sb, sb.absolute())
+        for s in data["shots"]:
+            key = s["shot"]
+            if key not in hashes and getattr(args, "by_order", False):
+                key = _order_key(s)
+            if key not in hashes:
+                raise ValueError(f"{s['shot']} 未匹配到分镜号，请核对 shot_number")
+            if s.get("prompt_shot", key) != key:
+                raise ValueError(f"{s['shot']} 已绑定其他镜号")
+            old_source = s.get("prompt_source")
+            if old_source and (not isinstance(old_source, str) or Path(old_source) not in same_source):
+                raise ValueError(f"{s['shot']} 已有不同的提示词来源")
+            s.update(prompt_source=source, prompt_shot=key)
+        bound = _match_hashes(data["shots"], source, hashes)
+        for s in data["shots"]:
+            h = bound[s["shot"]]
+            if any(old and old != h for old in (initial_hash, s.get("prompt_sha256"))):
+                raise ValueError(f"{s['shot']} 已有不同的提示词哈希，请先核对原始生成版本")
+            s["prompt_sha256"] = h
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"回填失败，清单未修改：{exc}", file=sys.stderr)
         sys.exit(2)
-    shots = payload.get("shots") if isinstance(payload, dict) else None
-    if not isinstance(shots, list):
-        print("分镜 JSON 无 shots 数组")
-        sys.exit(2)
-    # 建镜号 → 提示词映射；镜号取 shot_number / shot，字段名各版本不一
-    by_key = {}
-    for sh in shots:
-        if not isinstance(sh, dict):
-            continue
-        key = str(sh.get("shot_number") or sh.get("shot") or "").strip()
-        text = sh.get("prompt_text") or sh.get("prompt") or ""
-        if key and text:
-            by_key[key] = text
-    filled, missing = 0, []
-    for s in data["shots"]:
-        text = by_key.get(s["shot"]) or by_key.get(str(s["order"]))
-        if text:
-            s["prompt_sha256"] = prompt_hash(text)
-            s["prompt_source"] = str(args.backfill_hash)
-            filled += 1
-        else:
-            missing.append(s["shot"])
+    data["prompt_mode"] = "per_shot"
+    data["prompt_field"] = field
     save(mf, data)
-    print(f"已回填 {filled} 段提示词哈希（来源 {sb}）")
-    if missing:
-        print(f"未匹配到提示词 {len(missing)} 段：" + "、".join(missing[:8]))
-        print("提示：确认分镜 JSON 里的 shot_number 与清单 shot 名能对上，或改用 set --prompt 逐段填")
+    print(f"已逐镜绑定 {len(bound)} 段提示词哈希（来源 {source} 的 {field}）")
     print("下一步：重跑 verify 复核")
 
 
@@ -488,7 +653,11 @@ def main():
                     help="无哈希升级为错误（已全量回填的项目用）")
     p6 = sub.add_parser("backfill-hash", help="从分镜 JSON 回填提示词哈希")
     p6.add_argument("dir"); p6.add_argument("--backfill-hash", required=True,
-                                            help="分镜 JSON 路径")
+                                            help="清单同目录的分镜 JSON 路径，视频段目录还可用上一级的 JSON")
+    p6.add_argument("--by-order", action="store_true",
+                    help="仅在镜号未匹配时，允许按清单现有 order 值查找同号分镜")
+    p6.add_argument("--prompt-field", choices=("prompt_text", "video_prompt"),
+                    help="指定实际生成所用正文，首次默认 prompt_text。video_prompt 缺失时不回退。")
     sub.add_parser("selftest", help="自检")
     args = ap.parse_args()
     if args.cmd == "init":

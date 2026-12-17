@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "provider": "offline-example",
+  "model": "demo",
+  "model_version": "1.0",
+  "storyboard": {
+    "path": "prompt-craft/雨夜茶棚-四镜.json",
+    "shot": "1",
+    "field": "video_prompt"
+  },
+  "negative_prompt": "",
+  "seed": 42,
+  "width": 960,
+  "height": 544,
+  "frames": 48,
+  "fps": 24,
+  "references": [
+    {
+      "role": "character",
+      "path": "demo-v3/05_资产/顾寒.png",
+      "purpose": "顾寒的衣领、发束与眉形"
+    },
+    {
+      "role": "scene",
+      "path": "demo-v3/05_资产/破败茶棚.png",
+      "purpose": "茶桌、门框与光源位置"
+    }
+  ],
+  "parameters": {
+    "steps": 20
+  }
+}

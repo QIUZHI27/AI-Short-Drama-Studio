@@ -34,6 +34,7 @@ import json
 import re
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 
 # 模板占位：命中即说明剧本还没落到可排产状态
@@ -319,7 +320,8 @@ def selftest():
     return 0
 
 
-def main(argv=None):
+@cache
+def _parser():
     ap = argparse.ArgumentParser(description="剧本台机检：结构、占位、钩子收尾、@清单、台词预算")
     ap.add_argument("target", nargs="?", help="剧本.md 或项目目录")
     ap.add_argument("--target", dest="target_seconds", type=int, default=None,
@@ -328,6 +330,11 @@ def main(argv=None):
                     help=f"中文语速字/秒（默认 {DEFAULT_RATE}，区间 4.0-4.6）")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
     ap.add_argument("--selftest", action="store_true", help="自检")
+    return ap
+
+
+def main(argv=None):
+    ap = _parser()
     args = ap.parse_args(argv)
 
     if args.selftest:

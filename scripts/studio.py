@@ -10,7 +10,7 @@
 用法:
     python studio.py init <项目目录> [--title 标题] [--episodes N] [--aspect 9:16] [--model seedance-2.5]
     python studio.py status <项目目录> [--json] [--impact @素材名]
-    python studio.py check <项目目录> [--jobs 1..8] [--json]
+    python studio.py check <项目目录> [--jobs 1..8] [--incremental] [--json]
     python studio.py board <项目目录> [--out 看板.html]
     python studio.py selftest
 
@@ -59,7 +59,8 @@ STUDIO_NAME = "studio.json"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 SB_EXTS = {".json"}
 # 分镜目录里的非分镜 JSON：账本/清单/派生索引都不当分镜校验（2026-12-06）
-NON_STORYBOARD_JSON = {"studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json"}
+NON_STORYBOARD_JSON = {"studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json",
+                       "_continuity.json"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 EP_RE = re.compile(r"^第(\d+)集$")
 CONFIG_DEFAULTS = {
@@ -232,8 +233,6 @@ def resolve_layout(root: Path, cfg=None):
     多套都存在时按上述优先级取第一套，不混读。
     2026-12-06：短视频形态改独立骨架后，先判它，避免与短剧七目录混读。
     """
-    if (cfg or {}).get("form") == "short" and is_short_layout(root, cfg):
-        return dict(LAYOUT_SHORT)
     if is_short_layout(root, cfg):
         return dict(LAYOUT_SHORT)
     candidates = (LAYOUT_V3, LAYOUT_V3_CN_DUP00, LAYOUT_V3_CN_PLAIN, LAYOUT_V3_EN)
@@ -300,14 +299,15 @@ def episode_nums(root: Path, cfg=None):
     return sorted(nums)
 
 
-def unit_dirs(root: Path, cfg, num):
+def unit_dirs(root: Path, cfg, num, *, names=None):
     """单集的全部阶段目录（v3）或同一目录（v2，各段共用）。
 
     v3 下每段一个目录，返回字典；v2 下所有段指向同一个 第N集/ 目录，
     下游代码只认 has-mapping，不必分支。
     """
-    if detect_layout(root, cfg) == "v3":
-        names = resolve_layout(root, cfg)
+    if names is None:
+        names = resolve_layout(root, cfg) if detect_layout(root, cfg) == "v3" else {}
+    if names:
         return {
             "story": root / names["story"] / f"第{num}集",
             "script": root / names["script"] / f"第{num}集",
@@ -342,23 +342,27 @@ def units(root: Path, cfg):
                  "shots": root, "prompts": root, "sbd": root}]
 
     out = []
+    # 一次扫描内布局一致，避免为每一集反复查询同样的顶层目录。
+    names = resolve_layout(root, cfg) if detect_layout(root, cfg) == "v3" else {}
     for num in episode_nums(root, cfg):
-        d = unit_dirs(root, cfg, num)
+        d = unit_dirs(root, cfg, num, names=names)
         out.append({"label": f"第{num}集", "num": num, "dir": d["script"],
                     "script": d["script"] / SCRIPT_NAMES["drama"],
                     "story": d["story"], "performance": d["performance"],
                     "shots": d["shots"], "prompts": d["prompts"],
-                    "sbd": shots_dir(root, cfg, d)})
+                    "sbd": shots_dir(root, cfg, d, v3=bool(names))})
     return out
 
 
-def shots_dir(root: Path, cfg, d):
+def shots_dir(root: Path, cfg, d, *, v3=None):
     """分镜文件所在目录（含 sb.json / 视频段 / 成片）。
 
     v3 直接用 05_shots/第N集；v2 是 第N集/分镜。显式算出来避免
     靠目录名猜布局——新旧布局的集目录名都以「第」开头，猜不准。
     """
-    if detect_layout(root, cfg) == "v3":
+    if v3 is None:
+        v3 = detect_layout(root, cfg) == "v3"
+    if v3:
         return d["shots"]
     return d["script"] / "分镜"
 
@@ -418,6 +422,33 @@ def storyboard_jsons(shots: Path):
                   if p.name not in NON_STORYBOARD_JSON and p.is_file())
 
 
+def prompt_sources(root, cfg, unit):
+    """状态与机检共用稿件清单。旧布局的整集目录不等于提示词目录。"""
+    v3 = detect_layout(root, cfg) == "v3"
+    if v3 and unit["prompts"].name != "__none__":
+        for path in sorted(unit["prompts"].glob("*")):
+            if path.is_file() and path.suffix.lower() in (".md", ".txt"):
+                yield path, "--table" if _has_prompt_table(path) else "--text"
+    if cfg.get("form") != "short":
+        return
+    shots = unit["sbd"] if v3 else root / "07_分镜"
+    for path in [unit["script"], *sorted(shots.glob("*.md"))]:
+        if path.is_file() and _has_prompt_table(path):
+            yield path, "--table"
+
+
+def _has_prompt_table(path):
+    if __package__:
+        from .lint_prompt import extract_from_table
+    else:
+        from lint_prompt import extract_from_table
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return True  # 交给子检查报出具体读错，不能静默漏检。
+    return bool(extract_from_table(text))
+
+
 def short_storyboard_root(root: Path, cfg=None):
     """短视频：分镜目录直接挂在项目根或分镜目录，且分镜表通常写在 脚本.md 里。"""
     out = []
@@ -443,7 +474,7 @@ def short_storyboard_root(root: Path, cfg=None):
         # 时间在单独的 actual 秒 列里，永远匹配不到。改为认表格结构 + 分镜相关标题。
         has_table = bool(re.search(r"^\|.+\|$", text, re.M))
         has_sb_head = bool(re.search(r"#{2,4}\s*.*(镜头切分|分镜表|分镜清单|镜头表)", text))
-        if has_table and has_sb_head:
+        if (has_table and has_sb_head) or ("|" in text and _has_prompt_table(script)):
             out.append(script)
         elif re.search(r"\|\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+", text):
             # 兼容旧格式：时间轴式分镜表（首列是时间区间）
@@ -502,7 +533,7 @@ def publish_files(root: Path, cfg=None):
     return []
 
 
-def doc_ready(p: Path):
+def doc_ready(p: Path, min_lines=2):
     """文档段产物判定：存在、非空、且不是模板占位。
 
     比剧本判定松——上游创作段没有固定小节要求，只判「写了没有」，
@@ -515,7 +546,7 @@ def doc_ready(p: Path):
     except OSError:
         return False
     body = [ln for ln in text.splitlines() if ln.strip()]
-    if len(body) < 2:
+    if len(body) < min_lines:
         return False
     head = "\n".join(body[:6])
     return not re.search(r"（填|待填|TODO|XXX|占位）", head)
@@ -676,8 +707,8 @@ def collect(root: Path):
             # 存相对路径字符串而非 Path：--json 走 json.dumps，Path 不可序列化
             "acting": [str(p.relative_to(root)) for p in sorted(u["performance"].glob("acting*.md"))
                        if doc_ready(p)] if u["performance"].is_dir() else [],
-            "prompts": [str(p.relative_to(root)) for p in sorted(u["prompts"].glob("*.md"))
-                        if doc_ready(p)] if u["prompts"].is_dir() else [],
+            "prompts": [str(p.relative_to(root)) for p, _ in prompt_sources(root, cfg, u)
+                        if doc_ready(p, min_lines=1)],
             "storyboard": [str(p.relative_to(root)) for p in (
                 storyboard_jsons(sbd) if form == "drama" else short_storyboard_root(root, cfg))],
             "plates": [str(p.relative_to(root)) for p in list_files(sbd, IMAGE_EXTS)],
@@ -1058,11 +1089,10 @@ def print_status(info):
     c = info.get("cost")
     if c:
         if __package__:
-            from .task_ledger import budget_warning
+            from .task_ledger import budget_warning, format_cost
         else:
-            from task_ledger import budget_warning
-        line = (f"成本：合计 {c['total_credits']:.0f} 分 · 成功 {c['spent']:.0f} 分 · "
-                f"失败重抽 {c['wasted']:.0f} 分（占 {c['waste_share']*100:.1f}%）")
+            from task_ledger import budget_warning, format_cost
+        line = "成本：" + format_cost(c)
         if c["pending"]:
             line += f" · 待回执 {c['pending']} 镜"
         print("\n" + line)
@@ -1104,7 +1134,7 @@ def load_novel_index(root: Path):
         return None
 
 
-def run_check(root: Path, jobs=4, cfg=None):
+def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=()):
     root = root.resolve()
     cfg = load_config(root) if cfg is None else cfg
     form = cfg.get("form") or "drama"
@@ -1123,14 +1153,10 @@ def run_check(root: Path, jobs=4, cfg=None):
             if script_for_c11:
                 cmd += ["--script", str(script_for_c11)]
             checks.append((f"validate_storyboard {sb.relative_to(root)}", cmd))
-        # 提示词稿门禁：只在 v3 七目录下按 06_prompts/ 检查。
-        # v2 的 prompts 目录指向集目录本身，会把剧本.md 当提示词稿误伤。
-        # 用 general 口径——cinedance 稿不是走秀线，walk 口径的步态锁必误报。
-        if detect_layout(root, cfg) == "v3" and u["prompts"].is_dir():
-            for pr in sorted(u["prompts"].glob("*.md")):
-                checks.append((f"lint_prompt {pr.relative_to(root)}",
-                               [py, str(HERE / "lint_prompt.py"), "--text", str(pr),
-                                "--line", "general", "--json"]))
+        for pr, mode in prompt_sources(root, cfg, u):
+            checks.append((f"lint_prompt {pr.relative_to(root)}",
+                           [py, str(HERE / "lint_prompt.py"), mode, str(pr),
+                            "--line", "general", "--json"]))
     if form == "short":
         for sb in short_storyboard_root(root, cfg):
             if sb.suffix.lower() == ".json" and sb not in seen_boards:
@@ -1175,12 +1201,26 @@ def run_check(root: Path, jobs=4, cfg=None):
         target = cfg.get("target_seconds")
         script = us[0]["script"] if us else root / SCRIPT_NAMES["short"]
         if script.is_file():
-            cmd = [py, str(HERE / "short_plan.py"), "--script", str(script)]
-            if target:
+            cmd = [py, str(HERE / "short_plan.py"), "--script", str(script), "--json"]
+            if target is not None:
                 cmd += ["--target", str(target)]
             checks.append(("short_plan 口播时长预算", cmd))
         else:
             checks.append(("short_plan 口播时长预算（缺 脚本.md）", None))
+
+    continuity = root / "_continuity.json"
+    if continuity.exists() or continuity.is_symlink():
+        checks.append(("continuity 跨镜连续性",
+                       [py, str(HERE / "continuity.py"), "check", str(root), "--json"]))
+
+    if (root / "_tasks.jsonl").is_file():
+        checks.append(("generation_trace 生成输入与回执",
+                       [py, str(HERE / "generation_trace.py"), "verify", str(root), "--json"]))
+
+    for report_id in dict.fromkeys(media_reports):
+        checks.append((f"media_qc 实片报告 {report_id[:12]}",
+                       [py, str(HERE / "media_qc.py"), "verify", str(root),
+                        "--report-id", report_id, "--require-current", "--json"]))
 
     # 派生索引过期检测：_impact.json 存在但比相关产物旧 → 告警（不进失败集）
     impact_file = root / "_impact.json"
@@ -1196,14 +1236,22 @@ def run_check(root: Path, jobs=4, cfg=None):
             stale_impact = ("_impact.json 已过期（分镜有更新）——"
                             f"重跑 python scripts/impact_graph.py build {root}")
 
-    results = _execute_checks(root, checks, jobs)
+    if incremental:
+        if __package__:
+            from . import check_cache
+        else:
+            import check_cache
+        results, stats = check_cache.execute(root, checks, jobs, _execute_checks)
+    else:
+        results = _execute_checks(root, checks, jobs)
 
     passed = sum(1 for r in results if r["ok"])
     return {"project": str(root), "results": results,
             "ok": bool(results) and passed == len(results),
             "summary": {"total": len(results), "passed": passed,
                         "failed": len(results) - passed},
-            "warnings": [stale_impact] if stale_impact else []}
+            "warnings": [stale_impact] if stale_impact else [],
+            **({"cache": stats} if incremental else {})}
 
 
 BATCH_CHECKS = {"validate_storyboard.py", "check_script.py", "lint_prompt.py"}
@@ -1244,7 +1292,8 @@ def _run_batch(root, checks):
     requests = [(Path(cmd[1]).name, cmd[2:]) for _, cmd in checks]
     timed_out = False
     try:
-        child = subprocess.run([sys.executable, str(HERE / "check_worker.py"), "--stdin"],
+        # 批处理只使用标准库，跳过当前环境的第三方 site 初始化。
+        child = subprocess.run([sys.executable, "-S", str(HERE / "check_worker.py"), "--stdin"],
                                cwd=str(root), input=json.dumps(requests).encode("ascii"),
                                capture_output=True, timeout=180)
         output = child.stdout
@@ -1278,6 +1327,10 @@ def _run_child(root, check):
     if cmd is None:
         return _failed(name, 2, "缺少必需文件")
     try:
+        # 只对已核对的标准库脚本关闭 site，其他工具仍保留其环境依赖。
+        if len(cmd) > 1 and Path(cmd[1]).name in BATCH_CHECKS | {
+                "check_refs.py", "short_plan.py", "manifest.py", "continuity.py"}:
+            cmd = [cmd[0], "-S", *cmd[1:]]
         cp = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=180)
     except subprocess.TimeoutExpired:
@@ -1297,6 +1350,8 @@ def _child_result(name, cmd, code, stdout, stderr):
         except ValueError:
             data = None
         if (not isinstance(data, dict) or not isinstance(data.get("findings"), list)
+                or any(not isinstance(f, dict) for f in data["findings"])
+                or (code == 0 and any(f.get("level") == "FAIL" for f in data["findings"]))
                 or data.get("ok") is not (code == 0)):
             return _failed(name, 4, f"子检查返回的 JSON 无效或与退出码不一致：{output}")
         findings = data["findings"]
@@ -1305,13 +1360,21 @@ def _child_result(name, cmd, code, stdout, stderr):
 
 
 def print_check(res):
+    if "cache" in res:
+        stats = res["cache"]
+        print(f"增量检查：命中 {stats['hits']} 项，未命中 {stats['misses']} 项，跳过缓存 {stats['bypassed']} 项")
     if not res["results"]:
         print("没有可机检的产物（先到分镜台产出分镜 JSON，或先备素材）。")
         return
     for i, r in enumerate(res["results"], 1):
         mark = "PASS" if r["ok"] else "FAIL"
         print(f"[{i}/{len(res['results'])}] {mark}  {r['name']}（exit {r['exit']}）")
-        if not r["ok"] and r["output"]:
+        if r["findings"]:
+            for f in r["findings"]:
+                where = f"第{f['line']}行 " if f.get("line") else ""
+                fix = f" → {f['fix']}" if f.get("fix") else ""
+                print(f"    [{f.get('level')} {f.get('rule')}] {where}{f.get('msg')}{fix}")
+        elif not r["ok"] and r["output"]:
             for ln in r["output"].splitlines()[-12:]:
                 print(f"    {ln}")
     print(f"\n汇总：{'全部通过' if res['ok'] else '存在失败项，按上面输出修到 PASS'}（{len(res['results'])} 项）")
@@ -1879,6 +1942,7 @@ def cmd_status(args):
 
 def cmd_check(args):
     root = Path(args.root).resolve()
+    incremental = getattr(args, "incremental", False)
     if not root.is_dir():
         print(f"项目目录不存在：{root}")
         return 2
@@ -1892,6 +1956,7 @@ def cmd_check(args):
             print(json.dumps({"project": str(root), "form": "replica", "skipped": True,
                               "ok": None, "results": [],
                               "summary": {"total": 0, "passed": 0, "failed": 0},
+                              **({"cache": {"hits": 0, "misses": 0, "bypassed": 0}} if incremental else {}),
                               "warnings": ["复刻由外部技能和人工审核，本次未执行十段机检"]},
                              ensure_ascii=False, indent=2))
             return 0
@@ -1901,7 +1966,8 @@ def cmd_check(args):
         print("  python scripts/input_freeze.py check <目录>  # 输入快照一致性")
         print("切片质量、一采像不像、接缝是否达标由外部技能与人工审核判定。")
         return 0
-    res = run_check(root, jobs=getattr(args, "jobs", 4), cfg=cfg)
+    res = run_check(root, jobs=getattr(args, "jobs", 4), cfg=cfg, incremental=incremental,
+                    media_reports=getattr(args, "media_report", ()))
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -2530,6 +2596,10 @@ def main():
     p_check = sub.add_parser("check", help="跑分镜、引用、清单、场景板与短端口播预算机检")
     p_check.add_argument("root")
     p_check.add_argument("--json", action="store_true")
+    p_check.add_argument("--incremental", action="store_true",
+                         help="在 .studio 下缓存可复用的成功检查，默认只读全量检查")
+    p_check.add_argument("--media-report", action="append", default=[],
+                         help="复核关联当前生成回执的实片报告 SHA-256，可重复，不重新推理")
     p_check.add_argument("--jobs", type=int, choices=range(1, 9), default=4,
                          help="只读机检并发数，默认 4，设为 1 串行执行")
 

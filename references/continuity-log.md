@@ -7,6 +7,7 @@
 ## 目录
 
 - [一、连续性账（最常用）](#一连续性账最常用)
+- [按分镜核对状态](#按分镜核对状态)
 - [二、场景出场记录（多集项目）](#二场景出场记录多集项目)
 - [三、Take 记录](#三take-记录)
 - [四、提示词版本账](#四提示词版本账)
@@ -43,6 +44,60 @@
 | 表演连续 | 目标、注意对象、呼吸、动作相位 | 破坏真实感，通常 P0/P1 |
 | 软连续 | 衣褶、细小背景、轻微手位 | 优先用剪辑/遮挡处理 |
 | 有意断裂 | 越轴、跳切、时间跳跃（导演选择） | 必须写清意图，不能把错误事后称为风格 |
+
+## 按分镜核对状态
+
+已有 JSON 分镜的作品可以建一份 `_continuity.json`。先按首尾可用帧或已确认的分镜设计填写，出片后再用实片更新。工具只核对登记的状态和分镜来源，无法从视频推断衣服、手别或视线。没有台账时，工作室保持原有检查范围。
+
+```bash
+python scripts/continuity.py init 作品 --json
+python scripts/continuity.py check 作品 --json
+python scripts/continuity.py history 作品 --entity character.林舟 --track main
+python scripts/continuity.py history 作品 --entity prop.铜钥匙
+python scripts/continuity.py brief 作品 --unit 第1集 --shot 3
+python scripts/studio.py check 作品 --incremental
+```
+
+`init` 只新建，不覆盖。返回 `ready=false` 表示还需填写。按集号、文件名自然序、各文件 `shots` 原顺序登记，`unit` 与 `shot` 的组合唯一。短视频的 `unit` 用「本片」。只有 Markdown 分镜表的作品可手工建账，按剪辑顺序填写，不自动关联表格行号。手工台账最小示例如下。
+
+```json
+{
+  "version": 1,
+  "shots": [
+    {
+      "unit": "第1集", "shot": "3", "scene": "S1", "track": "main",
+      "entry": {"character.林舟.outfit": "蓝外套", "prop.铜钥匙.holder": "林舟", "prop.铜钥匙.hand": "right"},
+      "events": {"prop.铜钥匙.hand": "右手按住匣盖前，林舟把钥匙换到左手"},
+      "exit": {"character.林舟.outfit": "蓝外套", "prop.铜钥匙.holder": "林舟", "prop.铜钥匙.hand": "left"}
+    }
+  ]
+}
+```
+
+**先写本镜能核对的字段。** `entry` 与 `exit` 键集合完全相同，值用非空字符串。镜内每项变化在 `events` 写出可见动作。上一次可见出口与本次入口不一致时，先核对是否穿帮。确有时间省略、换装或换机位等剪辑依据，再为每个变化字段单独填 `jumps`。没有变化的字段不填原因。省略整项会保留它上一次可见的值，空镜不会自动释放持物手。
+
+| 对象前缀 | 同一叙事线跨场保留 | 限同一叙事线、同一场景 |
+|---|---|---|
+| `character.人名.` | `identity outfit hair makeup injury condition voice goal left_hand right_hand` | `position screen facing gaze gaze_direction pose action distance expression` |
+| `prop.物名.` | `holder hand state count` | `position` |
+| `scene.` | 无 | `time weather light door window lamp background layout` |
+| `camera.` | 无 | `axis side framing move focus` |
+| `audio.` | 无 | `source ambience dialogue music` |
+
+- `track` 默认 `main`，回忆可用 `flashback`。同一空间再次出现时沿用相同 `scene`，有 `scene_id` 时以它为准。区分同名人物和不同实物，整组绑定的道具可用一个名字。
+- `holder` 与 `hand` 成对。持有人填人名，手别取 `left`、`right`、`both`。放下后两项均填 `none`。角色 `left_hand`、`right_hand` 可写关键物名或 `none`。每只手只登记一项关键持物。`count` 写非负整数字符串。
+- `screen` 取 `left`、`center` 或 `right`。`gaze` 记目标名或落点，`gaze_direction` 除上述三种外还可填 `front` 或 `back`。机位越轴要同时复核左右位置与目光方向。
+
+**查冲突。** `CT3` 指向上次出口和本镜入口，`CT4` 表示镜内变化缺少动作，`CT5` 表示多余的跳变理由或动作。`CT6` 检查持物冲突，`CT7` 检查有站位证据的视线矛盾。`history` 按对象显示沿革，仍会核对全账。`brief` 只有在全账核对通过后才输出首帧、动作、尾帧和允许跳变。`suggested_checks` 仅用于提醒审片人，实际看过的项目才能记为 `--checked`，看到缺陷才填 `--symptom`。
+
+**改稿后重新核对。** JSON 分镜每镜绑定 `source` 相对路径及 `source_sha256`。修改 `prompt_text`、`video_prompt` 或 `scene_id` 后要核对该镜。`CS2` 检查增删，`CS3` 检查来源，`CS4` 检查指纹，`CS5` 检查场次，`CS6` 检查顺序。新增镜先补状态行，可暂缺一整对来源字段。手工对齐场次、来源和相邻状态后，逐镜执行以下命令。更新指纹只表示已核对该镜来源，完整验收以重新检查为准。
+
+```bash
+python scripts/continuity.py refresh 作品 --unit 第1集 --shot 3 --reviewed
+python scripts/continuity.py check 作品
+```
+
+仓库的 `examples/continuity` 已建账，可直接运行 `history` 和 `brief`。第 1 集第 3 镜把铜钥匙从右手换到左手，第 4 镜与第 2 集第 1 镜都接在左手。若成片仍有接触穿透，用[改词策略复核](evaluation-workflow.md#改词策略复核)记录实际尝试。
 
 ## 二、场景出场记录（多集项目）
 

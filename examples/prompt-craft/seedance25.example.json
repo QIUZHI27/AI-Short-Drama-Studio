@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "model": "seedance",
+  "model_version": "2.5",
+  "provider": "offline-example",
+  "width": 1280,
+  "height": 720,
+  "frames": 144,
+  "fps": 24,
+  "seed": null,
+  "prompt": "@图片1 只提供顾寒的发束和衣领，@图片2 只提供茶桌与门框位置。固定中近景，顾寒坐在桌左。0–2秒，他的右手托起粗瓷碗。2–4秒，碗沿碰到嘴唇，他停住。4–6秒，门外脚步声响起，他的视线移向右侧门口，右手保持碗沿贴唇。",
+  "parameters": {
+    "mode": "m2v"
+  },
+  "references": [
+    {
+      "role": "character",
+      "path": "demo-v3/05_资产/顾寒.png",
+      "purpose": "顾寒的发束和衣领"
+    },
+    {
+      "role": "scene",
+      "path": "demo-v3/05_资产/破败茶棚.png",
+      "purpose": "茶桌与门框位置"
+    }
+  ]
+}

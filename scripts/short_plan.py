@@ -18,6 +18,7 @@
 """
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -30,16 +31,22 @@ SHOT_MIN = 1.5
 HOOK_SECONDS = 3.0
 # 三档节奏：每镜时长区间（秒）
 PACING = {
-    "hook": (0.8, 2.0),     # 抖音/TikTok/信息流：高密度，每秒一个信息点
+    "hook": (SHOT_MIN, 2.0),  # 生成镜头时长。镜内节拍可更快，不据此增加镜数。
     "tutorial": (2.0, 5.0),  # 科普/教程/演示
     "documentary": (3.0, 8.0),  # vlog/品牌片/慢叙事
 }
 CJK = re.compile(r"[\u4e00-\u9fff]")
 # 播出文字里的标记不计入口播字数
 MARKUP_RE = re.compile(r"[#*`>|~\[\]()（）【】「」《》]")
-# 分镜表行：| 0-3s | ... 或 0-3s：...
-SHOT_LINE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[-–~至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)")
-HEAD_RE = re.compile(r"^#{1,6}\s*(.+)$", re.M)
+# 支持表格中的时间列和行首的 0-3s：...。正文里的动作拍点不另算镜头。
+SHOT_LINE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~～至]\s*(\d+(?:\.\d+)?)(?:\s*(s|秒))?", re.IGNORECASE)
+TIME_HEADER_RE = re.compile(
+    r"(?:起止时间|时间(?:段|轴|区间|码)?|时段|区间|time(?:code)?)\s*(?:[（(]?\s*(?:s|秒)\s*[）)]?)?", re.IGNORECASE)
+DURATION_HEADER_RE = re.compile(r"(?:时长|秒数|actual)\s*(?:[（(]?\s*(?:s|秒)\s*[）)]?)?", re.IGNORECASE)
+HEAD_RE = re.compile(r"^#{1,6}\s*(.+)$", re.MULTILINE)
+BOARD_RE = re.compile(r"分镜|镜头切分|镜头表|镜头清单")
+EXAMPLE_RE = re.compile(r"示例|样例|举例|节拍|模板")
 
 
 def speaking_chars(text):
@@ -52,23 +59,96 @@ def speaking_chars(text):
 
 def budget(target):
     """按目标时长反推口播字数与镜头数区间。"""
-    lo = int(target * RATE_MIN)
-    hi = int(target * RATE_MAX)
+    chars = (int(target * RATE_MIN), int(target * RATE_MAX + 1e-9))
     shots = {}
     for k, (a, b) in PACING.items():
-        shots[k] = (max(1, int(target / b)), max(1, int(target / a)))
-    return {"target": target, "chars": (lo, hi), "shots": shots}
+        # 整镜数优先覆盖目标时长。短片过短时允许缩短成片，不突破单镜硬下限。
+        max_shots = max(1, int(target / max(a, SHOT_MIN))) if target >= SHOT_MIN else 0
+        shots[k] = (min(math.ceil(target / b), max_shots), max_shots)
+    return {"target": target, "chars": chars, "shots": shots}
+
+
+def table_cells(line):
+    """拆 Markdown 表格行，兼容省略首尾竖线和单元格内的转义竖线。"""
+    cells = re.split(r"(?<!\\)\|", line.strip())
+    if cells and not cells[0]:
+        cells.pop(0)
+    if cells and not cells[-1]:
+        cells.pop()
+    if len(cells) < 2:
+        return []
+    return [cell.strip().replace(r"\|", "|") for cell in cells]
+
+
+def storyboard_lines(text):
+    """时间轴与提示词共用分镜范围。标题处留空行，阻断跨表继承。"""
+    scoped = any(BOARD_RE.search(h) and not EXAMPLE_RE.search(h) for h in HEAD_RE.findall(text))
+    board_level = skip_level = None
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        head = HEAD_RE.match(line)
+        if head:
+            level = len(line) - len(line.lstrip("#"))
+            if board_level and level <= board_level:
+                board_level = None
+            if skip_level and level <= skip_level:
+                skip_level = None
+            if not skip_level and EXAMPLE_RE.search(line):
+                skip_level = level
+            if not board_level and BOARD_RE.search(line):
+                board_level = level
+            yield number, ""
+            continue
+        if skip_level or (scoped and not board_level):
+            continue
+        yield number, line
+
+
+def storyboard_rows(text):
+    """按 Markdown 表头返回分镜数据行，保留源文件中的行号与列数。"""
+    headers = []
+    for number, line in storyboard_lines(text):
+        cells = table_cells(line)
+        if not cells:
+            headers = []
+        elif not headers:
+            headers = [c.strip("* ").lower() for c in cells]
+        elif not all(re.fullmatch(r":?-+:?", c) for c in cells):
+            yield number, headers, cells
+
+
+def _timeline(text):
+    """按稿件顺序给出 (行号, 起, 止)，保留非正时长供诊断。"""
+    time_col = None
+    in_table = False
+    for number, line in storyboard_lines(text):
+        cells = table_cells(line)
+        if cells:
+            if not in_table:
+                in_table = True
+                # 同时有「时长」和「时间段」时，先取起止区间。
+                time_col = next((i for pattern in (TIME_HEADER_RE, DURATION_HEADER_RE)
+                                 for i, cell in enumerate(cells)
+                                 if pattern.fullmatch(cell.strip("* "))), None)
+                if time_col is not None:
+                    continue
+            col = time_col if time_col is not None else 0
+            match = SHOT_LINE_RE.fullmatch(cells[col].strip("* ")) if col < len(cells) else None
+        else:
+            in_table = False
+            time_col = None
+            line = re.sub(r"^(?:[-*+]\s+)?(?:镜(?:头)?\s*\d+\s*[:：]\s*)?", "", line)
+            match = SHOT_LINE_RE.match(line)
+            if match and match.end() < len(line) and line[match.end()] not in " \t:：":
+                continue
+        # 省略秒单位只允许在明确标注的时间列里，避免把镜号区间当成时长。
+        if match and (time_col is not None or match.group(3)):
+            yield number, float(match.group(1)), float(match.group(2))
 
 
 def parse_segments(text):
-    """从分镜表里抽出 (起, 止) 时间段，按出现顺序。"""
-    segs = []
-    for ln in text.splitlines():
-        for m in SHOT_LINE_RE.finditer(ln):
-            a, b = float(m.group(1)), float(m.group(2))
-            if b > a:
-                segs.append((a, b))
-    return segs
+    """兼容旧接口，返回按出现顺序排列的有效 (起, 止) 时间段。"""
+    return [(a, b) for _, a, b in _timeline(text) if b > a]
 
 
 def section_text(text, *keys):
@@ -92,40 +172,46 @@ def section_text(text, *keys):
 def analyze(text, target=None):
     """返回检查结果。target 为 None 时只做内容检查不做预算比对。"""
     issues, notes = [], []
-    segs = parse_segments(text)
+    segs = []
+    for line, a, b in _timeline(text):
+        if b <= a:
+            issues.append(f"第{line}行分镜 {a:g}-{b:g}s：结束时间必须晚于开始时间")
+        else:
+            segs.append((line, a, b))
 
     if segs:
-        total = max(b for _, b in segs)
-        gaps = []
-        prev_end = 0.0
-        for a, b in segs:
-            if abs(a - prev_end) > 0.05 and prev_end > 0:
-                gaps.append((prev_end, a))
-            prev_end = b
-        shortest = min(b - a for a, b in segs)
+        total = segs[0][2]
+        for line, a, b in segs[1:]:
+            # 允许导出时间码有 50ms 舍入误差。重叠段不能把已覆盖的结束点向前挪。
+            if a - total > 0.05 + 1e-9:
+                issues.append(f"第{line}行前时间轴断档 {total:g}-{a:g}s，请补齐或注明留白")
+            elif total - a > 0.05 + 1e-9:
+                issues.append(f"第{line}行与前段重叠 {a:g}-{min(b, total):g}s，请核对镜头顺序和起止时间")
+            total = max(total, b)
+        line, a, b = min(segs, key=lambda seg: seg[2] - seg[1])
+        shortest = b - a
         notes.append(f"分镜 {len(segs)} 段，时间轴到 {total:g}s，最短单镜 {shortest:g}s")
-        if shortest < SHOT_MIN:
-            issues.append(f"单镜最短 {shortest:g}s < {SHOT_MIN}s：模型来不及完成切镜，两镜会糊成一团")
-        if gaps:
-            desc = "、".join(f"{a:g}-{b:g}s" for a, b in gaps[:3])
-            issues.append(f"时间轴有 {len(gaps)} 处断档（{desc}）：要么补齐，要么本来就是留白需注明")
+        if shortest < SHOT_MIN - 1e-9:
+            issues.append(f"第{line}行单镜最短 {shortest:g}s < {SHOT_MIN}s，请延长或合并镜头")
         if target and total > target + 0.5:
             issues.append(f"分镜总时长 {total:g}s 超出目标 {target:g}s")
         if target and total < target - 0.5:
             notes.append(f"分镜总时长 {total:g}s 短于目标 {target:g}s（允许，宁短不长）")
         # 钩子必须在前 HOOK_SECONDS 内出现
-        first = segs[0]
-        if first[0] > 0.05:
-            issues.append(f"分镜从 {first[0]:g}s 才开始：前 {HOOK_SECONDS:g}s 不能空着")
-    else:
+        line, first, _ = segs[0]
+        if first > 0.05:
+            issues.append(f"第{line}行分镜从 {first:g}s 才开始：前 {HOOK_SECONDS:g}s 不能空着")
+    elif not issues:
         notes.append("未识别到分镜时间轴（写成 | 0-3s | ... | 形式才能检查节奏）")
 
     spoken = section_text(text, "口播", "台词", "旁白")
+    if not spoken.strip():
+        spoken = "\n".join(value for _, headers, cells in storyboard_rows(text)
+                           for key, value in zip(headers, cells) if key in ("口播", "台词", "旁白"))
     chars = speaking_chars(spoken) if spoken.strip() else 0
     if chars:
         if target:
             rate = chars / target
-            lo, hi = RATE_MIN, RATE_MAX
             notes.append(f"口播 {chars} 字 / 目标 {target:g}s = {rate:.1f} 字每秒")
             b = budget(target)
             if chars > b["chars"][1]:
@@ -137,11 +223,11 @@ def analyze(text, target=None):
         else:
             notes.append(f"口播 {chars} 字（未给目标时长，未做比对）")
     else:
-        notes.append("未找到口播/台词小节")
+        notes.append("未找到口播、台词或旁白正文")
 
     # 钩子：前 HOOK_SECONDS 对应的分镜里是否出现文字标记
     if segs:
-        hook_part = [s for s in segs if s[0] < HOOK_SECONDS]
+        hook_part = [s for s in segs if s[1] < HOOK_SECONDS]
         if not hook_part:
             issues.append(f"前 {HOOK_SECONDS:g}s 没有镜头，无法建立钩子")
     hook_sec = section_text(text, "钩子", "标题")
@@ -163,9 +249,9 @@ def selftest():
     # 1) 预算换算
     b = budget(60)
     assert b["chars"] == (240, 276), b["chars"]
-    assert b["shots"]["hook"][0] >= 7, b["shots"]
+    assert b["shots"]["hook"] == (30, 40), b["shots"]
 
-    # 2) 合规样例：60s、口播 260 字、9 段无断档
+    # 2) 合规样例：60s、口播 260 字、8 段无断档
     good = """# 测试脚本
 
 ## 钩子
@@ -253,15 +339,37 @@ def main():
             return 2
         if target is None:
             cfg = p.parent / "studio.json"
+            if not cfg.is_file() and p.parent.name in ("03_脚本", "04_剧本", "02_剧本", "02_script", "剧本"):
+                cfg = p.parent.parent / "studio.json"
             if cfg.is_file():
                 try:
-                    target = json.loads(cfg.read_text(encoding="utf-8")).get("target_seconds")
-                except (json.JSONDecodeError, OSError):
-                    target = None
-        text = p.read_text(encoding="utf-8", errors="replace")
+                    config = json.loads(cfg.read_text(encoding="utf-8-sig"))
+                    if not isinstance(config, dict):
+                        ap.error(f"{cfg} 需要 JSON 对象")
+                    target = config.get("target_seconds")
+                except (ValueError, OSError) as exc:
+                    ap.error(f"无法读取 {cfg}：{exc}")
+
+    if target is not None and (type(target) not in (int, float)
+                               or not 0 < target < sys.float_info.max / RATE_MAX):
+        ap.error("目标时长必须是有限正数（秒）")
+
+    if args.script:
+        try:
+            text = p.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            ap.error(f"无法以 UTF-8 读取脚本：{exc}")
         result = analyze(text, target)
         result["target"] = target
         if args.json:
+            findings = []
+            for issue in result["issues"]:
+                position = re.match(r"第(\d+)行", issue)
+                findings.append({"level": "FAIL", "rule": "short_plan", "file": p.name,
+                                 "line": int(position[1]) if position else 0, "msg": issue,
+                                 "fix": "核对脚本分镜起止、钩子及口播预算"})
+            result.update(ok=not findings, findings=findings,
+                          summary={"total": len(findings), "fail": len(findings), "warn": 0})
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             b = budget(target) if target else None
@@ -283,6 +391,9 @@ def main():
         print("需要 --script 或 --target")
         return 2
     b = budget(target)
+    if args.json:
+        print(json.dumps(b, ensure_ascii=False, indent=2))
+        return 0
     print(f"目标 {target:g}s：口播 {b['chars'][0]}-{b['chars'][1]} 字 "
           f"（{RATE_MIN}-{RATE_MAX} 字/秒）")
     for k, (lo, hi) in b["shots"].items():

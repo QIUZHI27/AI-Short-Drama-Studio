@@ -131,23 +131,24 @@ elif rc in (0, 1):
 | 脚本 | `--json` | 主要 rule 前缀 | 用途 |
 |---|---|---|---|
 | `check_script.py` | 有 | `S*` | 剧本结构、占位、钩子、台词预算 |
-| `validate_storyboard.py` | 有 | `C*` | 分镜 JSON 结构、词层、覆盖对账（C11） |
+| `validate_storyboard.py` | 有 | `C*` | 分镜 JSON 结构、场景覆盖 C11、静帧空词 C12 |
 | `check_refs.py` | 有 | `R*` | @引用 vs 素材文件名断链 |
-| `lint_prompt.py` | 有 | `L*` | 提示词空词、运镜歧义 |
+| `lint_prompt.py` | 有 | `L*` | 提示词空词、运镜歧义、动作衔接 |
 | `check_scene_plates.py` | 有 | — | 场景板字段与跨文件引用 |
 | `review_check.py` | 有 | — | 审查记录格式是否空壳 |
 | `manifest.py verify` | 有 | `manifest` | 相邻段同源核对 + 提示词哈希 |
 | `check_seams.py` | 有 | — | 接缝 SSIM 量化 |
-| `qa_batch.py` | 有 | — | 接缝 + 同源一次性验收 |
+| `qa_batch.py` | 有 | `manifest` 等 | 旧数组用 `--json`，完整验收对象用 `--report-json` |
 | `check_skill.py` | 有 | `K*` | 技能本体规范体检 |
-| `short_plan.py` | 有 | — | 短视频口播时长预算 |
+| `short_plan.py` | 有 | `short_plan` | 口播预算与时间轴，脚本模式返回 findings |
 
 ### 聚合类
 
 | 脚本 | `--json` | 说明 |
 |---|---|---|
 | `studio.py status` | 有 | 十段进度、焦点段、成本、影响面 |
-| `studio.py check` | 有 | 一次跑 7 类门禁，输出 `results[]` |
+| `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。输出 `results[]` |
+| `continuity.py init/check/history/brief/refresh` | 有 | 建模板、检查、按实体查询、提取单镜要点、人工核准后更新单镜指纹 |
 
 ### 查询 / 生成类
 
@@ -155,6 +156,13 @@ elif rc in (0, 1):
 |---|---|---|
 | `impact_graph.py query` | 有 | 改稿影响面（素材 → 镜 → 段） |
 | `task_ledger.py report/recover` | 有 | 成本汇总 / 未回执清单 |
+| `generation_trace.py preview/show/verify` | 有 | 预检输入、回看历史、复查当前来源与产物。默认隐藏提示词正文 |
+| `prompt_compiler.py compile` | 有 | 从意图和目标编译模型专用稿，默认隐藏原文。仅传 `--output` 时新建规格 |
+| `media_qc.py inspect/verify` | 有 | 本地技术与语义证据、回看页和原片核对。不会自动登记人工结论 |
+| `prompt_eval.py run/report` | 有 | 离线样本的逐稿预期与实测、项目的逐次实审与费用 |
+| `prompt_eval.py calibrate` | 有 | 正式审片失败索引、按集留出和模型版本统计。无证据时退出 1 |
+| `prompt_eval.py catalog/strategies` | 有 | 只读策略目录、相邻重试对照。无可比证据时 `strategies` 退出 1 |
+| `blind_review.py prepare/vote/report` | 有 | 生成双片对照、登记偏好、统计分组胜负。仅前两项写入本地评测目录 |
 | `estimate_cost.py` | 有 | 出片积分估算 |
 | `measure_ref.py probe/diff` | 有 | 参考片与成片同一把尺测量 |
 | `novel_index.py index/candidates` | 有 | 原著结构索引 / 分集建议 |
@@ -176,6 +184,26 @@ elif rc in (0, 1):
 
 ## 六、已知的语义特殊性
 
+### 提示词与同源检查
+
+- `studio.py check` 读取独立提示词目录的 Markdown、TXT 稿，以及短视频脚本与分镜目录 Markdown 的画面表。旧版共用集目录的剧本不按整篇提示词检查。表格只读画面、提示词和运镜列，见 `prompt-craft.md` 第九节。分镜 JSON 的 C12 只核对空词，不要求静帧提供运镜或步态。
+- `lint_prompt.py --text 稿件.md --line general --json` 按标题和空行分段，`--table 脚本.md --json` 只看表格。表格默认 general，纯稿与 LOOK 旧入口默认 walk。JSON 保留 `prompts_checked`、文件、行号与修法。L00 是空画面或列错位，L01 是空词，L02/L03 检查运镜歧义，L04–L09 覆盖运镜数量、步态、起止景别和速度、完成态、负面词与抖动。L10/L11 只提示机位冲突和连续镜状态差异。
+- `short_plan.py --script 脚本.md --json` 保留 `issues`、`notes`、`segments`、`chars`、`target`，并提供 `ok`、`findings`、`summary`。`--target 60 --json` 可单独返回预算对象。只有时间区间能检查重叠、断档和倒序。分镜节拍不计入镜头数。
+
+当同批各镜使用不同提示词，且分镜 JSON 的 `shots[].video_prompt` 记录了实际使用的逐镜动态正文，可在清单建立后运行以下命令。从工作室根目录运行，示例项目名为 `作品`，`视频段/1.mp4` 对应镜号 `1`。核实原始生成记录后才回填。回填只能证明登记内容与当前来源一致，无法追溯证明生成服务当时使用了这段文字。
+
+```bash
+python scripts/manifest.py backfill-hash "作品/07_分镜/第1集/视频段" --backfill-hash "作品/07_分镜/第1集/sb.json" --prompt-field video_prompt
+python scripts/manifest.py verify "作品/07_分镜/第1集/视频段" --strict-hash --json
+python scripts/qa_batch.py "作品/07_分镜/第1集/视频段" --report-json
+```
+
+所有参检段需逐镜审核定稿才能通过。省略 `--prompt-field` 时首次沿用 `prompt_text`，仅适用于该字段确实保存实际生成提示词的项目。选择 `video_prompt` 时不会退回静帧稿。逐镜模式 `prompt_mode=per_shot` 按 `prompt_field`、`prompt_source` 和 `prompt_shot` 复读同一份分镜 JSON。来源限清单同目录，名为 `视频段` 的目录还可引用上一级直接存放的 JSON。默认精确匹配镜号，只有显式 `--by-order` 才在未匹配时尝试以原清单 order 作为镜号。重复、歧义、缺匹配、已有记录冲突或路径越界时回填退出 2，保留原清单。
+
+源稿改动后，先确认重出片段及正文，再用 `set --shot 镜号 --prompt 实际正文` 更新。逐镜哈希变更会转为待核，与源稿不符或同次要求定稿退出 3。另行审核后再定稿。原批次模式按整批同一哈希核对，旧来源备注不会被当作路径打开。原哈希算法沿用规范化文本的 SHA-256 前 12 位。
+
+`qa_batch.py` 三种输出都核对清单。传 `--pattern` 时清单范围也要一致。清单损坏、文件漏列、重复登记、非定稿或同源检查失败退出 1。缺清单时仅提醒，报告的 `manifest_ok=null`，自动验收应同时确认 `ok` 和 `manifest_ok` 均为 true。旧 `--json` 的 stdout 保留接缝数组，清单诊断输出到 stderr。`--report-json` 返回 `seams`、`manifest_ok`、`ok`、`findings` 与 `summary`。接缝超阈与可疑转场须人工复核。输入不足或缺图像依赖退出 2，媒体检测异常退出 4。
+
 ### 退出码 `3` 的不同含义
 
 | 位置 | 语义 | 正确动作 |
@@ -193,14 +221,36 @@ elif rc in (0, 1):
 
 ### 子命令、并发和数据一致性
 
-- `impact_graph`、`novel_index`、`task_ledger`、`measure_ref`、`manifest` 与 `review_ledger` 无参时退出 2。
+- `impact_graph`、`novel_index`、`task_ledger`、`measure_ref`、`manifest`、`review_ledger`、`prompt_eval`、`generation_trace`、`blind_review` 与 `continuity` 无参时退出 2。
 - `studio.py check --jobs N` 支持 1 到 8，默认 4，仅并发执行只读子检查。设为 1 时逐文件独立执行。并发模式下 `check_worker.py` 在每批最多 32 项的范围内复用检查进程。独立进程及每批均限时 180 秒。超时保留已完成的回执，当前项记 124，剩余项逐件复查。结果按计划顺序返回。JSON 与退出码矛盾记 4，父命令仍汇总所有结果。复刻项目由外部工作流审核，`--json` 返回 `skipped=true`、`ok=null` 和零项汇总，退出 0 不代表验收通过。
-- `task_ledger.py recover --json` 提供 `pending`、`pending_shots`、`tasks`、`bad_lines`，支持 `--unit` 筛选。任务以集号和镜号为键。自动化调用时，保存 `submit` 打印的 `--attempt N`，原样传给 `result` 或 `cancel`。序号不符返回 3，避免迟到回执误关新任务。省略此参数时沿用旧行为，按当前待回执任务登记。积分必须是非负有限数。
-- `task_ledger.py report --json` 保留 `spent`（成功积分）、`wasted`（失败积分）和 `waste_ratio`（失败/成功，成功为零时沿用 0）。`total_credits` 为前两项之和，`waste_share` 才是失败积分占总消耗的比例。按集统计 `by_unit[].retry_ratio`，分子为提交多次的不同镜头数，分母为该集有提交记录的镜头数。严格超过 10% 的集列入 `over_budget_units`。重复、过期或无对应提交的回执计入 `bad_lines`，不覆盖当前状态。
+- `task_ledger.py recover --json` 提供 `pending`、`pending_shots`、`tasks`、`bad_lines`，支持 `--unit` 筛选。任务以集号和镜号为键。自动化调用时，保存 `submit` 打印的 `--attempt N`，原样传给 `result` 或 `cancel`。序号不符返回 3，避免迟到回执误关新任务。仅未追踪的旧任务允许省略此参数。积分必须是非负有限数。
+- `task_ledger.py report --json` 保留 `spent`（成功积分）、`wasted`（失败积分）和 `waste_ratio`（失败/成功，成功为零时沿用 0）。`cancelled_credits` 单列取消后实际扣除的积分。`total_credits` 汇总成功、失败、取消三项，`waste_share` 表示失败积分占总消耗的比例。无费用取消用 `cancel`，已扣费用 `result --status cancelled --actual-credits 实耗`。按集统计 `by_unit[].retry_ratio`，分子为提交多次的不同镜头数，分母为该集有提交记录的镜头数。严格超过 10% 的集列入 `over_budget_units`。重复、过期或无对应提交的回执计入 `bad_lines`，不覆盖当前状态。
 - `estimate_cost.py` 目录扫描会排除 history、废弃、云端密钥及派生目录。候选 JSON 读取失败或分镜结构损坏时退出 1，`--json` 输出 `ok=false` 和 `errors[]`，不出不完整的报价。非正时长、负数或非有限重试比例退出 2。
 - `impact_graph.py build` 检出同集跨文件同镜号时使用 `集号/文件名/镜号` 区分并写入 `warnings`，视频段归属须核对。输入损坏导致构建失败时保留旧索引，需修复并重建后再使用。
 - `review_ledger.py gate` 逐集枚举，缺清单的集按视频段补查。账本含无法识别的行时需先核对。空清单、同批混用脚本版本不能通过 `manifest.py verify`，`set --shot` 只接受精确匹配或唯一前缀。
 - `state_io.py` 是内部模块。任务、验收账本和分镜清单写入时在同目录保留 `.<文件名>.lock`，操作系统在进程关闭时释放锁。请勿在写入过程中移除锁文件。仅保证遵守该协议的本地写入者互斥，跨主机共享目录需要另行验证。
+
+### 生成输入和评测
+
+- `prompt_compiler.py compile 作品 --intent 意图.json --target 目标.json --json` 返回 `written`、`segments` 与 `spec_sha256`。指定 `--output` 且写后复核成功才会有 `input_sha256`。编译条件不满足时退出 1，用法、路径、同名输出或 JSON 错误退出 2。`written=true` 且 `ok=false` 表示写后复核失败，不能据此提交。
+- `media_qc.py inspect 作品 --video 片段.mp4 --json` 读取 `signals`、`semantics.status` 和 `findings`。`--save` 提供本地 `page`、`report_id`。`verify --report-id` 校验保存的证据及输入，保留已有警告与失败。请求的检查无法完成、证据不符或报告过期均退出 1，参数解析错退出 2。`studio.py check --media-report` 只接受绑定当前任务的报告。详见[实片复核](media-qc.md)。
+
+参数与完整示例见[生成与评测指南](generation-quality.md)。这些命令均不连接生成平台。
+
+- `generation_trace.py preview 项目 --input-spec 规格 --json` 提供 `input_sha256`。用 `task_ledger.py submit` 传同一份 `--input-spec` 和可选的 `--expect-input-sha`。指纹改变、同镜降级、追踪账本冲突返回 3，不能自动重提。实际回执传 `--attempt N`，成功还需 `--artifact`，缺失返回 2。
+- `generation_trace.py verify 项目 --json` 返回 `checked`、`skipped` 和 `findings`。输入或产物不符返回 1。加 `--require-trace` 时无任务或跳过旧镜也返回 1。`show 项目 --unit 集号 --shot 镜号 [--attempt N]` 可回看历史。仅在私密环境使用 `--include-content`。
+- `review_ledger.py mark 项目 --shot 集号/镜号 --attempt N` 关联指定成功回执。`gate` 检查最新回执、对应审片和生成输入。未审、暂定、失败或输入不符均返回 1。
+- `prompt_eval.py run 样本 --json` 按 `by_split` 和 `by_rule` 输出误报漏报。标注不同返回 1，样本结构错误返回 2。`report 项目 --json` 输出 `attempts`、`revisions`、`by_symptom` 和 `metrics`，关联损坏时 `metrics=null` 并返回 1。没有真实样本会警告，退出 0 只说明报告计算完成。
+
+### 改稿、盲评和模型检查
+
+- `studio.py check 作品 --incremental --json` 在全量格式上增加 `cache`，内含 `hits`、`misses` 和 `bypassed`。仅显式选择该参数才允许写入本地摘要，默认仍做全量检查。
+- `generation_trace.py preview` 默认选用 `--profile auto`，支持重复 `--symptom F19` 等参数。`show --profile auto` 读取相应审片结论。预检 `ok=false` 时退出 1，先核对 `findings`。未识别的版本只提示，不强制套用其他模型约束。
+- `blind_review.py prepare 作品 --unit 集号 --shot 镜号 --attempts 1 2 --json` 返回 `pair` 和项目内 `page`。`vote` 接收 `--pair` 及 `--choice A|B|tie|both_bad`。重复投票或证据不符退出 3。`report` 有损坏对照时退出 1，未投不会揭示对应版本。
+- `prompt_eval.py calibrate 作品 --holdout-unit 第2集 --json` 按整集留出。检查 `ok`、`failures`、`cases` 和 `by_split`，不得将缺样本的空表解读为零误报。详细示例见[实片复评](evaluation-workflow.md)。
+- `continuity.py init 作品 --json` 创建模板会返回 `ready=false`。`check` 输出 `findings`、`intentional` 和 `summary.shots`。`history --entity prop.铜钥匙` 仍核对整账。`brief --unit 第1集 --shot 3` 仅在核对通过时给出 `brief`。`refresh` 需同样的集号与镜号以及 `--reviewed`，核对 `updated` 后重跑 `check`。数据异常、拒绝覆盖、查询无结果均退出 1，命令用法错退出 2。
+- `task_ledger.py submit --strategy F19.contact` 须有 `--input-spec` 和单一有效编号，否则退出 2。缺同镜前次可追踪的成功回执时退出 3。`prompt_eval.py strategies` 的 `ok=true` 只保证存在可比对照。按 `strategies[].candidate` 找候选，按 `comparisons[].excluded_reason` 查排除项。
+- `generation_trace.py preview/show --use-feedback` 的 `feedback.status` 区分 `unavailable`（没有可用证据）、`no_match`（没有同条件候选）和 `candidate`。独立核对候选中的 `holdout`。证据不足不会改变模型预检的退出码。
 
 ## 七、agent 调用推荐姿势
 

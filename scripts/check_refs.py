@@ -37,9 +37,10 @@ else:
 TEXT_EXTS = {".md", ".txt", ".json"}
 # 不是创作文本的机器文件：账本/清单/派生索引（2026-12-06）
 # 账本里的 `S-01@skatepark-day` 是场景 state 分隔符，不是素材引用，扫进来会误报断链
-NON_TEXT_NAMES = {"_ledger.json", "_manifest.json", "_impact.json", "_inputs.json"}
+NON_TEXT_NAMES = {"_ledger.json", "_manifest.json", "_impact.json", "_inputs.json", "_continuity.json"}
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 REF_RE = re.compile(r"(?<![A-Za-z0-9_\-])@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
+JSON_STRING_RE = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
 # 场景 state 写法 S-01@day-crowd 里的 @ 是分隔符，不是素材引用（2026-12-06）
 # 用负向后顾排除「字母数字-」紧贴 @ 的情形（S-01 / S-01-season@x 都不会被当作引用）
 # 通用占位/平台语法，不是素材引用
@@ -85,6 +86,21 @@ def collect_assets(assets_dir):
     return out
 
 
+def _json_reference_text(content):
+    """解开 JSON 字符串里的中文和换行转义，保留文件物理行号供断链定位。"""
+    def decode(match):
+        token = match.group()
+        if "\\" not in token:
+            return token
+        try:
+            value = json.loads(token)
+        except ValueError:
+            return token  # JSON 语法错误由 validate_storyboard 报告。
+        return '"' + " ".join(value.splitlines()) + '"'
+
+    return JSON_STRING_RE.sub(decode, content) if "\\" in content else content
+
+
 def collect_refs(texts, *, keep_text=True):
     """扫描文本文件，返回 (refs, line_texts, contents)。
 
@@ -120,6 +136,8 @@ def collect_refs(texts, *, keep_text=True):
             content = f.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             content = f.read_text(encoding="gb18030")
+        if f.suffix.lower() == ".json":
+            content = _json_reference_text(content)
         if keep_text:
             contents[str(f)] = content
         for lineno, line in enumerate(content.splitlines(), 1):

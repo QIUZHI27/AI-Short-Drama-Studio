@@ -133,7 +133,7 @@ def seam_metrics(img_a: Image.Image, img_b: Image.Image) -> dict:
 # 能识别「有没有过渡」，不能像 OmniShotCut 那样细分 dissolve/fade/wipe 子类。
 
 GRAD_SPAN = 3          # 跨缝两侧各取几帧看趋势
-TH_GRADUAL = 0.45      # 过渡平滑度阈值：低于此值判渐变
+TH_GRADUAL = 0.45      # 过渡平滑度阈值：高于此值判渐变
 TH_DROP = 0.55         # 亮度塌陷阈值：亮度降到两侧均值此比例以下判黑场过渡
 
 
@@ -171,10 +171,8 @@ def classify_transition(frames_a, frames_b) -> dict:
     cross = float(np.mean(np.abs(ga[-1] - gb[0])))
     inner = diffs_a + diffs_b
     base = float(np.mean(inner)) if inner else 0.0
-    if base < 1e-6:
-        smoothness = 1.0 if cross > 1.0 else 0.0
-    else:
-        smoothness = min(1.0, base / max(cross, 1e-6))
+    # 两侧各自静止时，跨缝突变是硬切。帧内差为零不能作为渐变证据。
+    smoothness = min(1.0, base / max(cross, 1e-6))
 
     # 1) 黑场过渡（fade-through-black）：缝两侧靠近切点的帧很暗，
     #    而两侧远端帧正常亮——说明中间经过了一段黑。
@@ -266,8 +264,15 @@ def grab_frame(video: Path, t: float, out_png: Path) -> Image.Image:
 def check_pairs(pairs, tmp: Path, tail: float, head: float, flow: bool = True) -> list:
     """pairs: [(名称A, 视频A, 名称B, 视频B)] → 每缝指标（近似运动帧对）。"""
     rows = []
+    durations = {}
+
+    def duration(path):
+        if path not in durations:
+            durations[path] = probe_duration(path)
+        return durations[path]
+
     for i, (na, va, nb, vb) in enumerate(pairs, 1):
-        dur_a = probe_duration(va)
+        dur_a = duration(va)
         fa = grab_frame(va, dur_a - tail, tmp / f"s{i:02d}_a.png")
         fb = grab_frame(vb, head, tmp / f"s{i:02d}_b.png")
         m = seam_metrics(fa, fb)
@@ -279,7 +284,7 @@ def check_pairs(pairs, tmp: Path, tail: float, head: float, flow: bool = True) -
                 if t > 0:
                     frames_a.insert(0, grab_frame(
                         va, t, tmp / f"s{i:02d}_a_g{k}.png"))
-            dur_b = probe_duration(vb)
+            dur_b = duration(vb)
             for k in range(1, GRAD_SPAN + 1):
                 t = head + k * tail
                 if t < dur_b:
@@ -291,8 +296,11 @@ def check_pairs(pairs, tmp: Path, tail: float, head: float, flow: bool = True) -
         if flow:
             # 运动连续性：各侧取「接缝帧」与「同侧更早/更晚 tail 秒」的帧对
             # （≈间隔 tail 秒的运动采样；tail 默认 0.12s ≈ 7 帧 @60fps）
-            fa_prev = grab_frame(va, dur_a - 2 * tail, tmp / f"s{i:02d}_a0.png")
-            fb_prev = grab_frame(vb, 2 * head, tmp / f"s{i:02d}_b1.png")
+            # 转场检测已取到相同时刻时直接复用。短片、抽帧中断及不对称窗口仍按原时间取样。
+            fa_prev = (frames_a[-2] if len(frames_a) >= 2 else
+                       grab_frame(va, dur_a - 2 * tail, tmp / f"s{i:02d}_a0.png"))
+            fb_prev = (frames_b[1] if head == tail and len(frames_b) >= 2 else
+                       grab_frame(vb, 2 * head, tmp / f"s{i:02d}_b1.png"))
             m.update(motion_flow_metrics(fa_prev, fa, fb, fb_prev))
         m.update({"seam": i, "from": na, "to": nb, "score": composite_score(m)})
         rows.append(m)
@@ -496,6 +504,9 @@ def selftest() -> int:
                             [mk(200), mk(201), mk(202), mk(203)])
     expect("转场：硬切判 cut（两侧亮度差异大也不误报塌陷）",
            r["type"] == "cut", r)
+
+    r = classify_transition([mk(20)] * 4, [mk(200)] * 4)
+    expect("转场：静止镜头之间的亮度跳变判硬切", r["type"] == "cut", r)
 
     r = classify_transition([mk(60), mk(70), mk(80), mk(90)],
                             [mk(100), mk(110), mk(120), mk(130)])

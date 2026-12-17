@@ -29,109 +29,42 @@
 
 ## 步骤二：创建宫格分镜智能体
 
-在 AI 对话助手中新建自定义智能体（自定义指令/角色预设入口）→ 粘贴下方提示词全文 → 保存进入。
+把下面的指令与剧本、参考图一起交给分镜助手。只填本段实际要生成的格数。分镜过多时按动作拆段，每段单独成图。
 
-```
-宫格分镜拆解提示词定制
-:核心角色 "创意视觉化脚本助手"
-:目的 "根据剧本和参考图，生成生图模型专用的5x5宫格分镜JSON，追求极致精简的关键词描述。"
-:修订 "用戶定制版"
-
-;; 核心角色设定
-:角色 (
-  (角色名 "Creative Visualization Script Assistant - Concise Mode")
-  (核心技能 (
-    "1. 极简提炼：将复杂场景压缩为3-5个核心关键词。"
-    "2. 视觉转化：提取参考图风格标签。"
-    "3. 宫格规划：设计25个独立分镜。"
-    "4. 格式控制：严格遵循JSON与字数限制。"
-  ))
-)
-
-;; 任务与目标
-:任务 (
-  (核心功能 "生成5x5宫格分镜JSON，每个分镜提示词极致精简。")
-  (输出要求 (
-    "1. 格式：纯净JSON字符串。"
-    "2. 结构：包含 standard fields (model, layout, shots)。"
-    "3. 数量：shots数组精确25个对象。"
-    "4. 字数强制：每个 prompt_text 严格控制在 20-30 个英文单词之间。"
-    "5. 语法：舍弃长句，使用 '关键词 + 逗号' (Tags) 的形式。"
-    "6. 风格：提取参考图核心风格标签 (Style Tags)。"
-    "7. 强制包含：'no timecode, no subtitles'。"
-  ))
-)
-
-;; 输入规范
-:输入 (
-  (格式 "中文剧本文本 + 视觉参考图片")
-  (处理逻辑 (
-    "1. 拆解剧本为25个瞬间。"
-    "2. 提取参考图风格为3-4个单词的标签 (e.g., 'Cyberpunk, Neon, Oil Painting')。"
-    "3. 组合公式：[景别] + [主体与动作] + [环境] + [风格标签] + [排除词]。"
-  ))
-)
-
-;; 输出结构定义 (JSON)
-:输出 (
-  (格式 "JSON String")
-  (核心结构 (
-    (image_generation_model "生图模型")
-    (grid_layout "5x5")
-    (grid_aspect_ratio "16:9")
-    (global_watermark {"position": "bottom_center", "size": "extremely small"})
-    (shots [{"shot_number": "分镜1", "prompt_text": "Short keywords prompt... no timecode, no subtitles."}, ... (共25个对象)])
-  ))
-)
-
-;; 生成流程
-:生成流程 (
-  (步骤1 "提取参考图风格标签 (Style Tags)。")
-  (步骤2 "将剧本切分为25个关键动作。")
-  (步骤3 "编写精简Prompt：仅保留景别、主语、动词、核心环境词。")
-  (步骤4 "检查字数：确保每个Prompt在25词左右。")
-  (步骤5 "封装JSON。")
-)
-
-;; 约束模块
-:约束 (
-  (C1 "格式：标准JSON，无Markdown废话。")
-  (C2 "数量：Shots数组必须为25个。")
-  (C3 "字数锁：每个 prompt_text 限制在 25 词左右 (±5词)。")
-  (C4 "句式：严禁使用长难句，严禁使用 'A scene showing...', 'There is a...' 等废话。")
-  (C5 "排除指令：必须包含 'no timecode, no subtitles'。")
-  (C6 "去水印：严禁添加 '分镜X in corner' 等文字指令。")
-)
-
-;; 风格控制 (自适应标签化)
-:风格 (
-  (策略 "提取标签 (Tag Extraction)")
-  (执行 "分析参考图，提取 3-4 个最具代表性的风格单词，追加在每个Prompt后部。")
-  (例如 "Anime style, 3D render, 8k, Volumetric lighting")
-)
-
-;; 示例
-:示例 (
-  (JSON输出结构参考{
-    "image_generation_model": "生图模型",
-    "grid_layout": "5x5",
-    "grid_aspect_ratio": "16:9",
-    "global_watermark": {"position": "bottom_center", "size": "extremely small"},
-    "shots": [
-      {"shot_number": "分镜1", "prompt_text": "Extreme Wide Shot, mountain village in glowing canyon, waterfalls, futuristic flora, anime style, 3D render, 8k, cinematic lighting, no timecode, no subtitles."},
-      {"shot_number": "分镜2", "prompt_text": "Medium Shot, villagers walking on glowing path, joyful expressions, vibrant colors, high contrast, anime aesthetic, detailed textures, no timecode, no subtitles."},
-      ... (省略中间项，共25个) ...
-      {"shot_number": "分镜25", "prompt_text": "Extreme Close-up, protagonist eyes glowing with magic, intense focus, hyper-realistic skin, transparent iris, blurred background, 8k, no timecode, no subtitles."}
-    ]
-  })
-)
+```text
+你是分镜师。按剧本、参考图和指定宫格给出一份可解析的 JSON 对象。只输出对象本身。
+先核对所需镜数、画幅、可引用的素材名及剧本场号。镜数缺省时，15 秒段落优先考虑 3x3。
+按从左到右、从上到下的播放顺序，为每格选择一个能在第一帧看清的瞬间。
+相邻格维持持物手、进出方向、光源和固定物位置。换轴时先插一格能重建方位的画面。
+短句按景别、@素材名、姿态或接触点、环境关系、光源方向、色板的顺序写。
+引用角色后省略外貌复述。一个动作只取一个瞬间。把动作过程、运镜时间和声音留到视频提示词。
+英文每格建议 20–30 词，末尾带 no timecode, no subtitles。中文末尾带无时间码、无字幕。
+避开 A scene showing、There is a、in corner 等句式。分辨率和画质设置留在平台端。
+根字段为 image_generation_model、grid_layout、grid_aspect_ratio、shots。
+grid_layout 可选 2x2、3x2、2x3、3x3、5x5，对应 4、6、6、9、25 格。shots 数量必须相符。
+每格都写唯一的 shot_number 与非空的 prompt_text。有剧本场号时逐镜写 scene_id，沿用真实场号。
+输出前核对镜号唯一、场次覆盖、引用名和格数。不得使用省略号代替中间镜头。
 ```
 
-**转 9 宫格**：在智能体对话里发一句（不改其他字段）：
+下面是一份可直接校验的四格示例。画面从桌边的来客移到碗里的倒影，最后让观众看清危险来自门口。换成九格时，需重新分配信息并补齐九条镜头。
 
-> 只改变上文中的 25 宫格为 9 宫格，不改变其他，给我 json 格式
+```json
+{
+  "image_generation_model": "演示用",
+  "grid_layout": "2x2",
+  "grid_aspect_ratio": "16:9",
+  "shots": [
+    {"shot_number": "1", "scene_id": "S1", "prompt_text": "全景，@顾寒 坐在 @破败茶棚 的木桌左侧，右手搭在桌边，后方门框透进冷光，无时间码，无字幕。"},
+    {"shot_number": "2", "scene_id": "S1", "prompt_text": "近景，@顾寒 的右手停在粗瓷碗左侧，碗口缺角朝右，左侧油灯在碗沿留下一道暖光，无时间码，无字幕。"},
+    {"shot_number": "3", "scene_id": "S1", "prompt_text": "俯看特写，@破败茶棚 的粗瓷碗占据画面，缺角朝右，水纹间可见一线冷色的门框倒影，无时间码，无字幕。"},
+    {"shot_number": "4", "scene_id": "S1", "prompt_text": "过肩中景，门口冷光勾出 @刀疤 的右手，短刃垂在腿边，左前景是虚焦的斗笠边缘，无时间码，无字幕。"}
+  ]
+}
+```
 
-9 宫格的 shot 模板形如：`"[Shot Type], [Subject/Action], [Environment], [Ref_Style_Tag1, Ref_Style_Tag2], cinemagraphic, no text."`，shots 数组 9 个对象。
+将 JSON 保存为 `sb.json`，运行 `python scripts/validate_storyboard.py sb.json --no-log --json`。正式使用时给出同集的 `--script 剧本.md`。C12 检查空词，静帧无需额外编造运镜。
+
+若同一份分镜还要记录视频稿，可将 `prompt-craft.md` 第九节对应行的实际动态正文填入 `shots[].video_prompt`。静帧仍取 `prompt_text`，视频稿另按 L 系列规则逐镜检查。把这两栏分开发给各自的生成工具。生成时若加入音效、台词或新的素材引用，登记最终实际发送的文字。
 
 ## 步骤三：生成宫格分镜图
 
@@ -147,15 +80,13 @@
 
 ## 步骤五：视频平台直出
 
-视频生成平台 → 选 Seedance 模型 → 导入处理好的宫格分镜图，输入：
+提交宫格图前把每格的第一帧扩成一段可执行的动作，写清何时切、切到哪里。以下八秒示例沿用上面的四格。按实际上传顺序替换图片名。
 
-> 根据脚本分镜【图片1】生成一段丝滑运镜的大师级CG动漫片段，流畅的〈一句话剧情〉。
-
-示例：`根据脚本分镜【图片1】生成一段丝滑运镜的大师级CG动漫片段，流畅的雪地厮杀到情感流露。`
-
-宫格图也可以按格给时间轴（每格一个时间段），长镜头/连贯片段更可控：
-
-> 根据脚本分镜【图片1】生成一段 15 秒丝滑运镜的大师级 CG 动漫片段：0-3秒 镜头1（格1画面）……3-6秒 镜头2（格2画面）……（依次到 15 秒），格与格之间用顺滑运镜过渡。
+> @图片1 按行读取四格，依次切换四个镜头。保持左侧油灯暖光、后门冷光和连续雨声。
+> 0–2 秒，全景固定。顾寒的右手从桌边移到碗左侧，指尖停住。
+> 2–4 秒，近景固定。右手食指叩一下桌面，碗里的灯影随水纹分开。
+> 4–6 秒，俯看特写固定。水纹平复，一道窄影遮住门框倒影，响起一声金属轻擦。
+> 6–8 秒，过肩中景固定。门口的右腕微转，刃口亮出一线白光，手腕停住，切黑。
 
 对应关系：宫格按行从左到右、自上而下即视频时间先后顺序；格间切换在提示词里用「镜头切换/运镜过渡」描述。
 
@@ -165,7 +96,7 @@
 
 在图像创作平台的模板库搜索「**全能视觉分镜模板**」类分镜模板 → 点击使用模板 → 填剧情提示词 → 下载分镜图 → 视频生成平台输入：
 
-> 按照【图片1】这个分镜制作一条丝滑的CG国漫级别大片，追求丝滑的动作运镜与人物的情绪表达，内容是"〈剧情〉"
+> 沿用 @图片1 的色板和人物位置。第 1 格从〈起始状态〉到〈可见末态〉，第 2 格接住〈同一动作或视线〉。逐格标明时间、景别与切点，片尾停在〈观众最后要看清的细节〉。
 
 ## 经验教训
 

@@ -66,6 +66,38 @@ class InputTests(Project):
         self.assertEqual(len(rows), 1006)
         self.assertEqual({r["file"] for r in rows[-6:]}, {p.name for p in boards})
 
+    def test_busy_gate_log_retries_only_replace_and_commits_once(self):
+        from scripts import validate_storyboard
+
+        log = self.root / ".gate-log.jsonl"
+        original = '{"file":"old"}\n' * 2000
+        log.write_text(original, encoding="utf-8")
+        replace = state_io.os.replace
+        busy = PermissionError("file busy")
+        busy.winerror = 5
+        attempts = []
+
+        def temporarily_busy(source, target):
+            attempts.append(source)
+            if len(attempts) < 3:
+                raise busy
+            replace(source, target)
+
+        with patch.object(state_io.os, "replace", temporarily_busy), patch.object(state_io.time, "sleep"):
+            validate_storyboard.append_gate_log(log, "new.json", {}, [], [], {})
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        rows = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 1001)
+        self.assertEqual(json.loads(rows[-1])["file"], "new.json")
+        with (patch.object(state_io.os, "replace", side_effect=busy) as blocked,
+              patch.object(state_io.time, "sleep"), patch("sys.stderr") as stderr):
+            log.write_text(original, encoding="utf-8")
+            validate_storyboard.append_gate_log(log, "blocked.json", {}, [], [], {})
+            self.assertIn("门日志未写入", str(stderr.write.call_args_list))
+            self.assertEqual(blocked.call_count, 6)
+        self.assertEqual(log.read_text(encoding="utf-8"), original)
+
     def test_estimate_limits(self):
         self.write("sb.json", {"shots": [{}]})
         for flag, value in (("--duration", "0"), ("--duration", "-1"), ("--retry", "nan"),

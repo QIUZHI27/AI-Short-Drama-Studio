@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "model": "Seedance",
+  "model_version": "2.5",
+  "width": 1280,
+  "height": 720,
+  "fps": 24,
+  "frames": 96,
+  "seed": null,
+  "parameters": {"mode": "t2v"}
+}

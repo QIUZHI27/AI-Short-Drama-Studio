@@ -37,6 +37,8 @@ EXCLUDE = {".git", ".agents", "tests", "AGENTS.md", "docs", "memory", ".github",
            # 插件市场清单只对仓库分发有意义；技能实体由平台技能目录直接加载
            ".claude-plugin"}
 MAX_LIST = 20  # 差异清单每类最多打印条数
+PRIVATE_RUN_FILES = {"_tasks.jsonl", "_review_ledger.jsonl", "._tasks.jsonl.lock",
+                     "._review_ledger.jsonl.lock", "_continuity.json", "._continuity.json.lock"}
 
 
 def file_map(root, include_excluded=False):
@@ -50,6 +52,8 @@ def file_map(root, include_excluded=False):
     if not root.is_dir():
         return out
     for dirpath, dirnames, filenames in os.walk(root):
+        # 生成与审片数据属于本机作品。两个方向都不枚举，--prune 也不得删目标的账本。
+        dirnames[:] = [d for d in dirnames if d not in ("_inputs", "_eval", ".studio")]
         if not include_excluded:
             dirnames[:] = [d for d in dirnames if d not in EXCLUDE]
         rel_dir = Path(dirpath).relative_to(root)
@@ -57,6 +61,8 @@ def file_map(root, include_excluded=False):
             dirnames[:] = []
             continue
         for f in filenames:
+            if f in PRIVATE_RUN_FILES:
+                continue
             rel = rel_dir / f
             if not include_excluded and rel.parts[0] in EXCLUDE:
                 continue
@@ -202,6 +208,13 @@ def selftest():
         (src / ".v2c" / "plugin_root").write_text("<plugin-root>/x", encoding="utf-8")
         (src / "out").mkdir()
         (src / "out" / "board.html").write_text("demo", encoding="utf-8")
+        (src / "_inputs").mkdir()
+        (src / "_inputs" / "A.json").write_text("{}", encoding="utf-8")
+        (src / "_tasks.jsonl").write_text("{}", encoding="utf-8")
+        (src / "_continuity.json").write_text("{}", encoding="utf-8")
+        (src / "._continuity.json.lock").touch()
+        (src / "_eval").mkdir()
+        (src / "_eval" / "private.json").write_text("{}", encoding="utf-8")
         (src / "SKILL.md").write_text("v2", encoding="utf-8")
         (src / "references" / "a.md").write_text("new-a", encoding="utf-8")
         (src / "references" / "b.md").write_text("new-b", encoding="utf-8")
@@ -227,10 +240,20 @@ def selftest():
         assert not (dst / ".ruff_cache").exists(), "Ruff 缓存被误同步"
         assert not (dst / ".v2c").exists(), "运行时残留 .v2c 被误同步（含本机路径）"
         assert not (dst / "out").exists() and not (dst / ".studio").exists(), "本地演示产物被误同步"
+        assert not (dst / "_tasks.jsonl").exists() and not (dst / "_inputs").exists()
+        assert not (dst / "_continuity.json").exists() and not (dst / "._continuity.json.lock").exists()
+        (dst / "_continuity.json").write_text("private", encoding="utf-8")
+        assert not (dst / "_eval").exists()
+        (dst / "_eval").mkdir()
+        (dst / "_eval" / "votes.json").write_text("{}", encoding="utf-8")
+        (dst / "_review_ledger.jsonl").write_text("{}", encoding="utf-8")
         assert (dst / "references" / "stale.md").exists(), "默认不应删除多余件"
         assert bak.is_dir() and any(bak.iterdir()), "备份未生成"
         assert run(str(dst), source=str(src), backup_dir=str(bak), prune=True) == 0
         assert not (dst / "references" / "stale.md").exists(), "prune 未删除多余件"
+        assert (dst / "_review_ledger.jsonl").read_text(encoding="utf-8") == "{}"
+        assert (dst / "_continuity.json").read_text(encoding="utf-8") == "private"
+        assert (dst / "_eval" / "votes.json").read_text(encoding="utf-8") == "{}"
 
         # 排除项残留：目标端旧 .gitignore 既不该被比对，也不能永远清不掉
         (dst / ".gitignore").write_text("memory/\n", encoding="utf-8")

@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "source": "synthetic",
+  "groups": [
+    {
+      "shot": "茶棚/碗沿",
+      "split": "develop", "line": "general",
+      "before": {"text": "待填", "expected": ["L00"]},
+      "after": {"text": "俯拍特写，碗沿右侧有一道缺口。雨滴落进碗里，水纹推开灯影。", "expected": []}
+    },
+    {
+      "shot": "当铺/指印",
+      "split": "develop", "line": "general",
+      "before": {"text": "电影感，8K画质，镜头推近，纸上有指印。", "expected": ["L01", "L02"]},
+      "after": {"text": "镜头从中近景用两秒向前推进至大特写，焦距不变。柜台右侧的灯照亮纸上的半枚红指印。", "expected": []}
+    },
+    {
+      "shot": "车站/空座",
+      "split": "develop", "line": "general",
+      "before": {"text": "摇镜头看向候车室里唯一的空座。", "expected": ["L03", "L06"]},
+      "after": {"text": "机位不动，镜头从中景用3秒向右横摇到中景，空座落在两名旅客之间。", "expected": []}
+    },
+    {
+      "shot": "天台/风筝",
+      "split": "develop", "line": "general",
+      "before": {"text": "固定机位，镜头从全景向前推进，再横移、横摇、拉远到中景，用3秒追风筝。", "expected": ["L04", "L10"]},
+      "after": {"text": "镜头从全景用3秒向右横移到全景。栏杆掠过前景，红风筝挂在画面右侧的树枝上。", "expected": []}
+    },
+    {
+      "shot": "廊桥/步点",
+      "split": "develop", "line": "walk",
+      "before": {"text": "手持，全身景别，模特沿石缝走向廊桥尽头。", "expected": ["L05", "L09"]},
+      "after": {"text": "全身固定机位，模特沿石缝行进。脚跟先着地，左右脚交替，到桥头站定。", "expected": []}
+    },
+    {
+      "shot": "诊室/药袋",
+      "split": "develop", "line": "general",
+      "before": {"text": "镜头向前推进，医生将药袋放到桌上。", "expected": ["L06"]},
+      "after": {"text": "镜头从中景用2秒向前推进至近景，医生将药袋放在玻璃杯左侧，松开手。", "expected": []}
+    },
+    {
+      "shot": "门房/钥匙",
+      "split": "develop", "line": "general",
+      "before": {"text": "中景，门卫拿到钥匙后转身。", "expected": ["L07"]},
+      "after": {"text": "中景，门卫握住钥匙向右转身，面向铁门站稳，钥匙垂在右腿外侧。", "expected": []}
+    },
+    {
+      "shot": "照相馆/相纸",
+      "split": "develop", "line": "general",
+      "before": {"text": "相纸特写，不偏色、不模糊、不闪烁、不跳帧、不变形、不改变曝光、不放大、不出现人物、禁止补光、不要倒影、不要文字、不要水印。", "expected": ["L08"]},
+      "after": {"text": "特写，白边相纸完全浸在浅盘里，红灯映在盘沿。画面下方逐渐显出一排房顶。", "expected": []}
+    },
+    {
+      "shot": "书房/递笔",
+      "split": "develop", "line": "general",
+      "before": {"table": "| 镜号 | 衔接 | 起始状态 | 画面 | 结束状态 |\n|---|---|---|---|---|\n|1|切入|笔在桌上|他取笔。|右手握笔|\n|2|连续|左手握笔|他递出笔。|笔尖朝下|", "expected": ["L11"]},
+      "after": {"table": "| 镜号 | 衔接 | 起始状态 | 画面 | 结束状态 |\n|---|---|---|---|---|\n|1|切入|笔在桌上|他取笔。|右手握笔|\n|2|连续|右手握笔|他用右手递出笔。|笔尖朝下|", "expected": []}
+    },
+    {
+      "shot": "厨房/试味",
+      "split": "develop", "line": "general",
+      "before": {"text": "固定机位，她把碗推近桌沿，热气升起。{这不够有电影感。}", "expected": []},
+      "after": {"text": "固定机位，她把碗推近桌沿，热气遮住下巴。{盐呢？}", "expected": []}
+    },
+    {
+      "shot": "邮局/盖戳",
+      "split": "holdout", "line": "general",
+      "before": {"text": "TODO", "expected": ["L00"]},
+      "after": {"text": "柜台侧面近景，邮戳压在信封左上角，抬起后留下一圈蓝墨。", "expected": []}
+    },
+    {
+      "shot": "修理铺/表针",
+      "split": "holdout", "line": "general",
+      "before": {"text": "cinematic光线，表盘有高级感。镜头推近，秒针一跳。", "expected": ["L01", "L02"]},
+      "after": {"text": "台灯在表盘左侧映出白色弧线，机位不动，镜头从近景用2秒变焦推近至特写，秒针向前跳一格。", "expected": []}
+    },
+    {
+      "shot": "渡口/留人",
+      "split": "holdout", "line": "general",
+      "before": {"text": "长镜头，老人站在岸边，船向对岸驶去。", "expected": ["L03"]},
+      "after": {"text": "固定机位连续拍摄六秒，老人留在画面左侧，船尾越过右侧桥墩。", "expected": []}
+    },
+    {
+      "shot": "舞台/独奏",
+      "split": "holdout", "line": "general",
+      "before": {"text": "机位锁定，跟拍琴师，镜头环绕、升高、拉远。", "expected": ["L04", "L06", "L10"]},
+      "after": {"text": "镜头由近景缓慢拉远至全景，独奏者身后露出一排空椅子，最后一声琴音消散。", "expected": []}
+    },
+    {
+      "shot": "展厅/走台",
+      "split": "holdout", "line": "walk",
+      "before": {"text": "保留轻微抖动，模特沿白线走到展台边缘。", "expected": ["L05", "L09"]},
+      "after": {"text": "低位全身景别，模特沿白线走向台前。左右脚轮流落地，始终有一只脚着地，脚尖在边缘内侧停稳。", "expected": []}
+    },
+    {
+      "shot": "码头/吊钩",
+      "split": "holdout", "line": "general",
+      "before": {"text": "镜头从远景横移到全景，吊钩落到甲板上。", "expected": ["L06"]},
+      "after": {"text": "镜头从远景匀速横移到全景，吊钩落在甲板的黄色圆圈内，缆绳松弛。", "expected": []}
+    },
+    {
+      "shot": "雨巷/寻声",
+      "split": "holdout", "line": "general",
+      "before": {"text": "她听见哨响，回身望向巷子深处。", "expected": ["L07"]},
+      "after": {"text": "她听见哨响，回身半圈。末态为左肩朝墙，视线落在路灯下的空车座上。", "expected": []}
+    },
+    {
+      "shot": "花店/修枝",
+      "split": "holdout", "line": "general",
+      "before": {"text": "手部特写，不要花瓶、不要缎带、不要手套、不要包装纸、不要标签、不要人物、不要柜子、不要水珠、不要盆栽、不要落叶、不要文字、不要杂光。", "expected": ["L08"]},
+      "after": {"text": "手部特写，木台上只有一支白玫瑰。剪刀从右侧合拢，半截花茎滚到台边。", "expected": []}
+    },
+    {
+      "shot": "裁缝店/落尺",
+      "split": "holdout", "line": "general",
+      "before": {"table": "镜号|衔接|起始状态|画面|结束状态\n---|---|---|---|---\nA|切入|尺子竖直|尺子横落。|尺头朝左\nB|动作匹配|待填|她按住尺子。|食指压尺", "expected": ["L11"]},
+      "after": {"table": "镜号|衔接|起始状态|画面|结束状态\n---|---|---|---|---\nA|切入|尺子竖直|尺子横落。|尺头朝左\nB|动作匹配|尺头朝左|她用食指按住尺头。|食指压尺", "expected": []}
+    },
+    {
+      "shot": "仓库/货架",
+      "split": "holdout", "line": "general",
+      "before": {"text": "固定机位，禁止推进。工人后退一步，货架编号为A48K2。", "expected": []},
+      "after": {"text": "固定机位，工人后退一步，露出印着A48K2的蓝色周转箱。", "expected": []}
+    }
+  ]
+}

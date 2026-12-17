@@ -13,6 +13,9 @@
   C8 否定式高关联约束告警（光效/表情/空镜的「不 X / 无 X」写法，被禁词根会被当画面词渲染）
   C9 并列主体句式告警（「同框/一同入画」类写法易被渲染成两个主体）
   C10 抽象过程形态词告警（「成线/如注」类模型无法命名的过程形态）
+  C11 场景覆盖对账（指定 --script 时）
+  C12 静帧正向提示词空词，与 lint_prompt 共用词表
+  L* 可选的 video_prompt 按通用视频稿规则逐镜检查
 
 C8/C9/C10 为告警级经验检查：词表为单例实测经验，命中不等于必错，
 按提示改写措辞或忽略即可。
@@ -33,11 +36,14 @@ import re
 import sys
 import tempfile
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
 if __package__:
+    from . import lint_prompt
     from .state_io import append_jsonl, atomic_writer, write_lock
 else:
+    import lint_prompt
     from state_io import append_jsonl, atomic_writer, write_lock
 
 FORBIDDEN = ["A scene showing", "There is a", "in corner"]
@@ -113,7 +119,7 @@ def cjk_ratio(s):
 
 
 def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_scenes=None):
-    """返回 (errors, warnings, hits)；hits 记录各检查（C1-C11）命中次数，供门日志统计。
+    """返回 (errors, warnings, hits)；hits 记录各检查（C1-C12）命中次数，供门日志统计。
 
     findings 传入 list 时，按统一格式追加条目供 --json 输出：
     {level, rule, file, line, msg, fix}
@@ -185,9 +191,20 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
                 err("C7", f"{tag}: shot_number {num!r} 与 {seen_numbers[num]} 重复")
             else:
                 seen_numbers[num] = tag
+        if "video_prompt" in shot:
+            video = shot["video_prompt"]
+            label = f"{tag}（镜号 {num}）video_prompt"
+            if not isinstance(video, str):
+                err("L00", f"{label} 须为非空文本", "填写动态提示词，只有静帧时省略此字段")
+            else:
+                for item in lint_prompt.diagnose(lint_prompt.Prompt(label, video), walk=False):
+                    record = err if item["level"] == "FAIL" else warn
+                    record(item["rule"], item["msg"], item["fix"])
         if not isinstance(prompt, str) or not prompt.strip():
             err("C5", f"{tag}: prompt_text 须为非空文本")
             continue
+        for word, fix, _ in lint_prompt.empty_words(prompt):
+            err("C12", f"{tag}（镜号 {num}）: 空词「{word}」", fix)
         if len(prompt) > max_chars:
             warn("C4", f"{tag}: 字符数 {len(prompt)} 超上限 {max_chars}（实测超 1600 失败率显著上升，建议拆镜或精简）")
         if cjk_ratio(prompt) >= CJK_SKIP_RATIO:
@@ -248,7 +265,7 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
 
 
 def append_gate_log(log_path, file_label, data, errors, warnings, hits):
-    """把本次校验结果追加到门日志（写不进去静默跳过，不影响校验）；超上限先轮转（保留最近一半）。"""
+    """追加门日志。记录失败只写 stderr，不影响校验结果与标准输出的 JSON。"""
     try:
         p = Path(log_path)
         data = data if isinstance(data, dict) else {}
@@ -267,9 +284,13 @@ def append_gate_log(log_path, file_label, data, errors, warnings, hits):
                 if len(lines) >= GATE_LOG_MAX_LINES:
                     with atomic_writer(p) as tmp:
                         tmp.write("\n".join(lines[-(GATE_LOG_MAX_LINES // 2):]) + "\n")
+                        tmp.write(json.dumps(rec, ensure_ascii=False, allow_nan=False) + "\n")
+                    return
             append_jsonl(p, rec)
-    except (OSError, UnicodeError):
-        pass
+    except (OSError, UnicodeError) as exc:
+        print(f"门日志未写入（{type(exc).__name__}，"
+              f"系统码 {getattr(exc, 'winerror', None) or getattr(exc, 'errno', None)}）",
+              file=sys.stderr)
 
 
 def print_stats(log_path):
@@ -302,7 +323,7 @@ def print_stats(log_path):
 def selftest():
     global GATE_LOG_MAX_LINES
     good_prompt = ("Medium Shot, the woman from image_1.png grips her sword tightly, "
-                   "intense expression, snow background, cinematic lighting, "
+                   "lips pressed tight, blue rim light across her cheek, snow background, "
                    "no timecode, no subtitles.")
     cn_prompt = ("中景，雪地中持剑女子紧握长剑，神情凛冽，电影级打光，"
                  "无时间码，无字幕。")
@@ -418,7 +439,8 @@ def selftest():
     return 0
 
 
-def main(argv=None):
+@cache
+def _parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("file", nargs="?", help="分镜 JSON 文件（容忍 ```json 围栏）")
     ap.add_argument("--n", type=int, choices=(4, 6, 9, 25), help="期望 shots 数量，默认按 grid_layout 推断")
@@ -429,6 +451,11 @@ def main(argv=None):
     ap.add_argument("--script", help="剧本 md 路径：给出时做 C11 场景覆盖对账（分镜是否漏场）")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
     ap.add_argument("--selftest", action="store_true")
+    return ap
+
+
+def main(argv=None):
+    ap = _parser()
     args = ap.parse_args(argv)
 
     if args.selftest:

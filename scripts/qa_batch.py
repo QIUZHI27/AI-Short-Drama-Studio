@@ -5,7 +5,8 @@
 核对——把「混源批次」的判断从人工纪律变成数据核对（混源是接缝色差超标的结构性来源）。
 
 用法：
-  python qa_batch.py "<分镜目录>" [--pattern "*.mp4"] [--batch demo] [--out <底账.md>] [--json]
+  python qa_batch.py "<分镜目录>" [--pattern "*.mp4"] [--batch demo] [--out <底账.md>] [--json | --report-json]
+  三种输出均核对同源与清单覆盖。核对失败退出 1，缺清单及接缝超阈仅提示复查。
 自检：
   python qa_batch.py --selftest
 """
@@ -19,10 +20,19 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import check_seams as cs, manifest
+    from . import manifest
 else:
-    import check_seams as cs
     import manifest
+
+SEAMS_IMPORT_ERROR = ""
+try:
+    if __package__:
+        from . import check_seams as cs
+    else:
+        import check_seams as cs
+except ImportError as exc:
+    cs = None
+    SEAMS_IMPORT_ERROR = str(exc)
 
 
 def collect(dirpath: Path, pattern: str):
@@ -31,16 +41,34 @@ def collect(dirpath: Path, pattern: str):
     return vids
 
 
-def manifest_check(d: Path):
-    """返回 (文本块, 是否全部就绪)"""
-    mf = d / "_manifest.json"
-    if not mf.exists():
-        return "（无 _manifest.json——建议用 `python scripts/manifest.py init` 建档，以启用同源核对）", None
+def manifest_check(d: Path, videos=None, *, findings=None):
+    """核对参与量化的完整批次。返回 (文本块, 通过/失败/未建清单)。"""
+    if findings is None:
+        findings = []
     try:
         _, data = manifest.read_manifest(d)
-    except (ValueError, OSError) as exc:
-        return f"- 同源判定：**未通过**，清单读取失败 {exc}", False
+    except (ValueError, OSError, RecursionError) as exc:
+        if isinstance(exc, FileNotFoundError) and not (d / manifest.MANIFEST_NAME).is_symlink():
+            msg = "缺少 _manifest.json，同源未核对。可用 python scripts/manifest.py init 建档。"
+            findings.append({"level": "WARN", "rule": "manifest", "msg": msg})
+            return msg, None
+        msg = f"清单读取失败 {exc}"
+        findings.append({"level": "FAIL", "rule": "manifest", "msg": msg})
+        return f"- 同源判定：**未通过**，{msg}", False
     result = manifest.verify(d, data)
+    findings.extend(result["findings"])
+    if videos is None:
+        videos = collect(d, "*.mp4")
+    # 相对路径区分不同子目录的同名段，重复登记由 manifest.verify 统一处理。
+    listed = {Path(s["file"]) for s in data["shots"]}
+    selected = {v.relative_to(d) for v in videos}
+    for label, paths in (
+        ("参检视频未登记", selected - listed),
+        ("清单视频未参检", listed - selected),
+    ):
+        if paths:
+            findings.append({"level": "FAIL", "rule": "manifest",
+                             "msg": label + "：" + "、".join(p.as_posix() for p in sorted(paths))})
     versions, scenes = result["versions"], result["scenes"]
     lines = ["- 版本分布：" + "；".join(f"{v}×{len(vs)}" for v, vs in versions.items())]
     lines.append("- 场景 state 分布：" + "；".join(f"{k}×{len(vs)}" for k, vs in scenes.items()))
@@ -52,32 +80,46 @@ def manifest_check(d: Path):
         lines.append("- 场景版本：**不一致**——混用两版场景属混源，先统一 state 再复测")
     else:
         lines.append("- 场景版本：通过（全片同一 state）")
-    lines.extend(f"- [{f['level']}] {f['msg']}" for f in result["findings"])
-    ready = result["ok"]
-    lines.append(f"- 同源判定：{'通过（同一版本/场景、全部定稿）' if ready else '**未通过**——缝两侧非同源或含非定稿，色差超标先查此处'}")
+    lines.extend(f"- [{f['level']}] {f['msg']}" for f in findings)
+    ready = result["ok"] and not any(f["level"] == "FAIL" for f in findings)
+    lines.append(f"- 同源判定：{'通过（参检文件与清单一致、全部定稿）' if ready else '**未通过**，请按上方问题核对清单与参检文件。'}")
     return "\n".join(lines), ready
 
 
 def run(args):
     d = Path(args.dir)
-    if not d.exists():
-        print(f"目录不存在：{d}")
+    report_json = getattr(args, "report_json", False)
+    if not d.is_dir():
+        print(f"目录不存在：{d}", file=sys.stderr)
         return 2
     vids = collect(d, args.pattern)
     if len(vids) < 2:
-        print(f"目录中匹配到 {len(vids)} 个视频（至少 2 个）")
+        print(f"目录中匹配到 {len(vids)} 个视频（至少 2 个）", file=sys.stderr)
         return 2
-    if not args.json:
+    if cs is None:
+        print(f"接缝检测依赖未就绪，请检查 numpy 和 Pillow。{SEAMS_IMPORT_ERROR}", file=sys.stderr)
+        return 2
+    if not args.json and not report_json:
         print(f"对象：{d}（{len(vids)} 段，{len(vids) - 1} 缝）")
 
     pairs = [(vids[i - 1].stem, vids[i - 1], vids[i].stem, vids[i]) for i in range(1, len(vids))]
-    with tempfile.TemporaryDirectory(prefix="qa_") as td:
-        rows = cs.check_pairs(pairs, Path(td), 0.12, 0.12, True)
-    table = cs.fmt_table(rows, True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="qa_") as td:
+            rows = cs.check_pairs(pairs, Path(td), 0.12, 0.12, True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"接缝检测未完成，请检查视频与 ffmpeg、ffprobe。{exc}", file=sys.stderr)
+        return 4
+
+    findings = []
+    mtext, mready = manifest_check(d, vids, findings=findings)
+    code = 1 if mready is False else 0
 
     if args.json:
+        # 保持历史 stdout 数组接口，同源诊断单独输出。
+        for f in findings:
+            print(f"[{f['level']}] {f['msg']}", file=sys.stderr)
         print(json.dumps(rows, ensure_ascii=False, indent=1))
-        return 0
+        return code
 
     # 超阈统计
     over = []
@@ -93,12 +135,31 @@ def run(args):
             flags.append(f"运动 {r['flow']:.3f}")
         if flags:
             over.append((r, flags))
+            findings.append({"level": "WARN", "rule": "seam", "seam": r["seam"],
+                             "msg": f"缝 {r['seam']} 超阈，请目检。" + "、".join(flags)})
+        transition = (r.get("transition") or {}).get("type")
+        if transition in ("gradual", "suspect"):
+            findings.append({"level": "WARN", "rule": "transition", "seam": r["seam"],
+                             "msg": f"缝 {r['seam']} 转场判定为 {transition}，请核对设计。"})
+    if report_json:
+        fail = sum(f["level"] == "FAIL" for f in findings)
+        for f in findings:
+            is_manifest = f["rule"] == "manifest"
+            f.setdefault("file", manifest.MANIFEST_NAME if is_manifest else "")
+            f.setdefault("line", 0)
+            f.setdefault("fix", "核对清单、参检范围和提示词来源。" if is_manifest else "目检缝两侧并核对转场设计。")
+        report = {"ok": code == 0, "manifest_ok": mready, "seams": rows,
+                  "findings": findings,
+                  "summary": {"total": len(findings), "fail": fail, "warn": len(findings) - fail}}
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return code
+
+    table = cs.fmt_table(rows, True)
     worst = sorted(rows, key=lambda r: -r["score"])[:3]
 
     today = datetime.now().strftime("%Y%m%d")
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     batch = args.batch or "（未标批次）"
-    mtext, mready = manifest_check(d)
 
     md = []
     md.append(f"# 接缝量化验收底账 · {batch}（{ts}）")
@@ -141,9 +202,9 @@ def run(args):
     out.write_text("\n".join(md), encoding="utf-8", newline="\n")
     print(table)
     print(f"\n底账已写出：{out}")
-    if mready is False:
-        print("提示：同源核对未通过——先按 manifest 修正版本/定稿状态，再复测。")
-    return 0
+    if mready is not True:
+        print(mtext)
+    return code
 
 
 def selftest():
@@ -166,17 +227,14 @@ def selftest():
         mf = d / "_manifest.json"
         mf.write_text(json.dumps({
             "batch": "selftest", "script_version": "v1", "scene_state": "",
-            "shots": [
-                {"order": 1, "shot": "LOOK  0 · 开场", "file": "LOOK  0 · 开场.mp4",
-                 "script_version": "v1", "scene_state": "S-01@day-crowd",
-                 "status": "定稿", "refs": [], "note": "", "mtime": ""},
-                {"order": 2, "shot": "LOOK 01 · 测1", "file": "LOOK 01 · 测1.mp4",
-                 "script_version": "v1", "scene_state": "S-01@night-empty",
-                 "status": "定稿", "refs": [], "note": "", "mtime": ""}
-            ]}, ensure_ascii=False), encoding="utf-8")
+            "shots": [{"order": i, "shot": p.stem, "file": p.name,
+                       "script_version": "v1", "status": "定稿",
+                       "scene_state": "S-01@day-crowd" if i == 1 else "S-01@night-empty"}
+                      for i, p in enumerate(collect(d, "*.mp4"), 1)]
+        }, ensure_ascii=False), encoding="utf-8")
         rc = run(argparse.Namespace(dir=str(d), pattern="*.mp4", batch="selftest",
                                     out=str(out), json=False))
-        assert rc == 0 and out.exists(), "未生成底账"
+        assert rc == 1 and out.exists(), "混源应退出 1 并保留底账"
         text = out.read_text(encoding="utf-8")
         assert "接缝量化验收底账" in text and "1 |" in text, "底账内容异常"
         # 缝 2（浅色→深色）应显著超阈
@@ -186,7 +244,6 @@ def selftest():
         data = json.loads(mf.read_text(encoding="utf-8"))
         for i, shot in enumerate(data["shots"]):
             shot.update(scene_state="S-01@day", prompt_sha256=str(i) * 12)
-            (d / shot["file"]).touch(exist_ok=True)
         mf.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         report, ready = manifest_check(d)
         assert not ready and "提示词内容不一致" in report
@@ -201,7 +258,9 @@ def main():
     ap.add_argument("--pattern", default="*.mp4")
     ap.add_argument("--batch", default="")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--json", action="store_true")
+    formats = ap.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true", help="输出接缝数组，同源诊断写入 stderr")
+    formats.add_argument("--report-json", action="store_true", help="输出接缝、清单判定和复查项")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
@@ -215,4 +274,5 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

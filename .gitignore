@@ -25,6 +25,14 @@ tmp/
 # （这些是「用户项目」里的文件；本项目仓库本身不含它们，条目供技能被安装后使用）
 _impact.json
 _tasks.jsonl
+_review_ledger.jsonl
+._tasks.jsonl.lock
+._review_ledger.jsonl.lock
+._continuity.json.lock
+_continuity.json
+!/examples/continuity/_continuity.json
+!/examples/prompt-compiler/_continuity.json
+_inputs/
 _novel/
 _eval/
 _refs/

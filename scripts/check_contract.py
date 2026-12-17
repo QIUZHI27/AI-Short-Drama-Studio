@@ -24,7 +24,8 @@ NOARG_MUST_BE_2 = [
     "check_scene_plates", "gen_scene_sheet", "validate_storyboard", "check_refs",
     "check_script", "lint_prompt", "estimate_cost", "check_seams", "qa_batch",
     "short_plan", "studio", "task_ledger", "manifest", "review_ledger",
-    "impact_graph", "measure_ref", "novel_index",
+    "impact_graph", "measure_ref", "novel_index", "prompt_eval", "generation_trace", "blind_review",
+    "continuity", "prompt_compiler", "media_qc",
 ]
 
 DEMO = "examples/demo-v3"
@@ -37,11 +38,33 @@ JSON_CALLS = [
      ["validate_storyboard.py", f"{DEMO}/07_分镜/第1集/sb.json", "--json", "--no-log"]),
     ("check_refs", ["check_refs.py", DEMO, "--json"]),
     ("check_script", ["check_script.py", DEMO, "--json"]),
+    ("lint_prompt table", ["lint_prompt.py", "--table", "{sample}/脚本.md", "--json"]),
+    ("short_plan script", ["short_plan.py", "--script", "{sample}/脚本.md", "--target", "3", "--json"]),
+    ("short_plan budget", ["short_plan.py", "--target", "60", "--json"]),
     ("estimate_cost", ["estimate_cost.py", DEMO, "--json"]),
     ("task_ledger", ["task_ledger.py", "report", DEMO, "--json"]),
     ("task_ledger recover", ["task_ledger.py", "recover", DEMO, "--json"]),
     ("impact_graph", ["impact_graph.py", "query", "{sample}", "--asset", "@顾寒", "--json"]),
     ("manifest verify", ["manifest.py", "verify", "{sample}", "--json"]),
+    ("prompt_eval run", ["prompt_eval.py", "run", "{sample}/eval.json", "--json"]),
+    ("prompt_eval report", ["prompt_eval.py", "report", "{sample}", "--json"]),
+    ("prompt_eval calibrate", ["prompt_eval.py", "calibrate", "{sample}", "--json"]),
+    ("prompt_eval catalog", ["prompt_eval.py", "catalog", "--symptom", "F19", "--json"]),
+    ("prompt_eval strategies", ["prompt_eval.py", "strategies", "{sample}", "--json"]),
+    ("continuity check", ["continuity.py", "check", "{sample}", "--json"]),
+    ("continuity history", ["continuity.py", "history", "{sample}", "--entity", "camera", "--json"]),
+    ("continuity brief", ["continuity.py", "brief", "{sample}", "--unit", "本片", "--shot", "1", "--json"]),
+    ("prompt_compiler compile", ["prompt_compiler.py", "compile", "{sample}", "--intent", "intent.json",
+                                 "--target", "target.json", "--json"]),
+    ("media_qc inspect", ["media_qc.py", "inspect", "{sample}", "--video", "absent.mp4", "--json"]),
+    ("media_qc verify", ["media_qc.py", "verify", "{sample}", "--report-id", "0" * 64, "--json"]),
+    ("blind_review report", ["blind_review.py", "report", "{sample}", "--json"]),
+    ("studio incremental", ["studio.py", "check", "{sample}", "--incremental", "--json"]),
+    ("generation_trace verify", ["generation_trace.py", "verify", "{sample}", "--json"]),
+    ("generation_trace preview", ["generation_trace.py", "preview", "{sample}",
+                                  "--input-spec", "spec.json", "--json"]),
+    ("generation_trace profile", ["generation_trace.py", "preview", "{sample}",
+                                  "--input-spec", "wan.json", "--symptom", "F19", "--use-feedback", "--json"]),
 ]
 
 
@@ -76,6 +99,31 @@ def check_repo(root):
         sample = Path(tmp)
         (sample / "_impact.json").write_text('{"assets": {}, "scenes": {}}', encoding="utf-8")
         (sample / "_manifest.json").write_text('{"shots": []}', encoding="utf-8")
+        (sample / "_continuity.json").write_text(json.dumps({
+            "version": 1, "shots": [{"unit": "本片", "shot": "1", "scene": "茶棚",
+                                    "entry": {"camera.axis": "北侧"}, "exit": {"camera.axis": "北侧"}}]}),
+            encoding="utf-8")
+        (sample / "spec.json").write_text(json.dumps({
+            "model": "demo", "model_version": "1", "width": 960, "height": 544,
+            "frames": 48, "fps": 24, "seed": 42, "prompt": "灯影擦过门闩。"}), encoding="utf-8")
+        (sample / "intent.json").write_text(json.dumps({
+            "version": 1, "language": "zh", "subject": "林舟右手抬起。", "scene": "门厅。",
+            "camera": "固定近景。", "beats": [{"action": "指尖贴住门闩。"}]}), encoding="utf-8")
+        (sample / "target.json").write_text(json.dumps({
+            "model": "Seedance", "model_version": "2.5", "width": 1280, "height": 720, "seed": 5,
+            "frames": 96, "fps": 24, "parameters": {"mode": "t2v"}}), encoding="utf-8")
+        (sample / "wan.json").write_text(json.dumps({
+            "model": "Wan2.1", "model_version": "2.1", "width": 832, "height": 480,
+            "frames": 81, "fps": 16, "seed": 42, "prompt": "手掌贴住门闩。",
+            "parameters": {"task": "t2v-1.3B", "size": "832*480"}}), encoding="utf-8")
+        (sample / "eval.json").write_text(json.dumps({
+            "schema": 1, "source": "synthetic", "groups": [{
+                "shot": "茶棚/1", "line": "general", "split": "develop",
+                "before": {"text": "电影感。", "expected": ["L01"]},
+                "after": {"text": "灯影擦过门闩。", "expected": []}}]}), encoding="utf-8")
+        (sample / "脚本.md").write_text(
+            "## 钩子\n茶碗为什么在动？\n## 分镜表\n| 时间 | 画面 |\n|---|---|\n| 0-3s | 碗沿贴住桌面。 |\n",
+            encoding="utf-8")
         for label, parts in JSON_CALLS:
             script = root / "scripts" / parts[0]
             if not script.is_file():
@@ -89,10 +137,40 @@ def check_repo(root):
                 add("FAIL", "I2", f"{label}: 样本未执行完成，exit={rc}", "核对命令参数和样本目录")
                 continue
             try:
-                json.loads(stdout)
+                payload = json.loads(stdout)
             except ValueError:
                 add("FAIL", "I2", f"{label}: exit={rc} 但输出不可解析为 JSON",
                     "给该脚本的 --json 分支补结构化输出，或把早期 return 包进 JSON")
+                continue
+            if label == "prompt_eval calibrate" and (rc != 1 or not isinstance(payload, dict)
+                                                     or payload.get("by_split") != {}):
+                add("FAIL", "I2", "无实际审片时不能发布校准分组指标", "检查空样本分支")
+            if label == "prompt_eval strategies" and (rc != 1 or not isinstance(payload, dict)
+                                                      or payload.get("strategies") != []):
+                add("FAIL", "I2", "无策略证据时不得给出候选", "核对空台账分支")
+            if label == "prompt_eval catalog" and (rc or not isinstance(payload, dict)
+                                                   or not payload.get("strategies")):
+                add("FAIL", "I2", "F19 未列出修订策略", "核对策略目录")
+            if label.startswith("media_qc ") and (rc != 1 or not isinstance(payload, dict)
+                    or payload.get("ok") is not False or not payload.get("findings")):
+                add("FAIL", "I2", "缺少原片或报告时应明确失败", "检查实片质检缺件路径")
+            if label == "prompt_compiler compile" and (rc or not isinstance(payload, dict)
+                    or payload.get("written") is not False or not payload.get("segments") or "spec" in payload):
+                add("FAIL", "I2", "编译预览应返回来源且隐藏正文", "检查输出选项")
+            if label.startswith("continuity ") and (rc or not isinstance(payload, dict)
+                    or payload.get("ok") is not True or payload.get("summary", {}).get("shots") != 1
+                    or (label == "continuity history" and len(payload.get("history", [])) != 1)
+                    or (label == "continuity brief" and not payload.get("brief", {}).get("text"))):
+                add("FAIL", "I2", "单镜连续性样例未通过", "核对手工台账、状态回放和实体查询")
+            if label == "generation_trace profile" and (rc or not isinstance(payload, dict)
+                    or payload.get("profile") != "wan2.1" or not payload.get("repairs")
+                    or payload.get("feedback", {}).get("status") != "unavailable"):
+                add("FAIL", "I2", "生成预检未提供模型档案或修复建议", "检查模型匹配与症状编码")
+            if label in ("lint_prompt table", "short_plan script"):
+                count = "prompts_checked" if label == "lint_prompt table" else "segments"
+                if (rc != 0 or not isinstance(payload, dict) or payload.get("ok") is not True
+                        or payload.get(count) != 1 or payload.get("findings") != []):
+                    add("FAIL", "I2", f"{label}: 单镜样例未被正确检查", "核对表头、镜数和诊断输出")
 
     return out
 

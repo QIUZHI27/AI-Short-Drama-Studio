@@ -36,17 +36,25 @@
 """
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 if __package__:
+    from . import generation_trace, task_ledger
     from .state_io import append_jsonl, read_jsonl, source_files, write_lock
 else:
+    import generation_trace
+    import task_ledger
     from state_io import append_jsonl, read_jsonl, source_files, write_lock
 
 LEDGER_NAME = "_review_ledger.jsonl"
 VERDICTS = ("pass", "fail", "provisional")
+# references/prompt-craft.md 的成片症状。与提示词规则 Lxx 分开记录。
+SYMPTOMS = ("F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10",
+            "F11", "F12", "F17", "F19", "F20")
 
 
 def now():
@@ -58,8 +66,88 @@ def ledger_path(project: Path) -> Path:
 
 
 def _valid_event(ev):
-    return (isinstance(ev.get("shot"), str) and bool(ev["shot"].strip())
-            and ev.get("verdict") in VERDICTS and isinstance(ev.get("ts", ""), str))
+    if not (isinstance(ev.get("shot"), str) and ev["shot"].strip()
+            and ev.get("verdict") in VERDICTS and isinstance(ev.get("ts", ""), str)):
+        return False
+    if "attempt" not in ev:
+        return not any(k in ev for k in ("input_sha256", "artifact_sha256", "symptoms",
+                                         "checked", "usable_seconds"))
+    if type(ev["attempt"]) is not int or ev["attempt"] < 1:
+        return False
+    for key in ("input_sha256", "artifact_sha256"):
+        if not isinstance(ev.get(key), str) or not re.fullmatch("[0-9a-f]{64}", ev[key]):
+            return False
+    for key in ("symptoms", "checked"):
+        codes = ev.get(key)
+        if not isinstance(codes, list) or not all(c in SYMPTOMS for c in codes):
+            return False
+        if len(codes) != len(set(codes)):
+            return False
+    seconds = ev.get("usable_seconds")
+    return (isinstance(ev.get("file"), str) and bool(ev["file"])
+            and ev.get("line") in ("general", "walk")
+            and set(ev["symptoms"]) <= set(ev["checked"])
+            and (ev["verdict"] == "fail" or not ev["symptoms"])
+            and (ev["verdict"] != "fail" or bool(str(ev.get("note") or "").strip()))
+            and (seconds is None or (ev["verdict"] == "pass" and type(seconds) in (int, float)
+                                     and 0 < seconds <= sys.float_info.max)))
+
+
+def shot_id(row):
+    return f"{row['unit']}/{row['shot']}"
+
+
+def _within_duration(trace, seconds):
+    if seconds is None:
+        return True
+    # 半帧以内的取整误差允许通过。此处校验登记值，无法代替实测。
+    return Decimal(str(seconds)) * Decimal(str(trace["fps"])) <= trace["frames"] + Decimal("0.5")
+
+
+def matches(row, review):
+    """只接受与成功回执逐项吻合的审片记录。"""
+    return bool(row and review and row["trace"] and row["status"] == "success"
+                and review["shot"] == shot_id(row) and review.get("attempt") == row["attempt"]
+                and review.get("file") == row["artifact"]
+                and review.get("artifact_sha256") == row["artifact_sha256"]
+                and review.get("input_sha256") == row["trace"]["sha256"]
+                and _within_duration(row["trace"], review.get("usable_seconds")))
+
+
+def artifact_matches(project, row):
+    try:
+        return generation_trace.hash_file(project, row["artifact"]) == row["artifact_sha256"]
+    except (ValueError, OSError):
+        return False
+
+
+def _bind(project, ev, args):
+    attempt = getattr(args, "attempt", None)
+    symptoms = sorted(set(getattr(args, "symptom", [])))
+    checked = sorted(set(getattr(args, "checked", [])) | set(symptoms))
+    seconds = getattr(args, "usable_seconds", None)
+    line = getattr(args, "line", None)
+    rows, bad = task_ledger.history(project)
+    candidates = [r for r in rows if shot_id(r) == ev["shot"]]
+    if attempt is None:
+        if checked or seconds is not None or line or (candidates and candidates[-1]["trace"]):
+            raise ValueError("关联生成记录或标注症状时需传 --attempt N")
+        return
+    selected = [r for r in candidates if r["attempt"] == attempt]
+    if bad or len(selected) != 1 or not selected[0]["trace"] or selected[0]["status"] != "success":
+        raise ValueError("未找到唯一且可追踪的成功回执，请核对台账、集号/镜号和 --attempt")
+    row = selected[0]
+    if ev["file"] and generation_trace.relative_path(ev["file"]) != row["artifact"]:
+        raise ValueError("审片路径与本次生成回执不一致")
+    if not artifact_matches(project, row):
+        raise ValueError("成片缺失或内容已改变，不能沿用该次回执")
+    ev.update(attempt=attempt, input_sha256=row["trace"]["sha256"],
+              artifact_sha256=row["artifact_sha256"], file=row["artifact"], file_exists=True,
+              symptoms=symptoms, checked=checked, usable_seconds=seconds, line=line or "general")
+    if not _valid_event(ev):
+        raise ValueError("仅 fail 可标注症状，仅 pass 可记大于零的实际可用秒数")
+    if not _within_duration(row["trace"], seconds):
+        raise ValueError("实记可用时长超过本次生成规格，请核对帧数和帧率")
 
 
 def load_events(project: Path, consume=list):
@@ -96,29 +184,33 @@ def cmd_mark(args):
         print("判定 fail 时必须写 --note 说明发现的问题", file=sys.stderr)
         return 2
 
-    # 文件存在性只作提示，不作拦截——审阅对象可能是截图或外部分析材料
-    fpath = project / args.file if args.file else None
-    file_exists = bool(fpath and fpath.exists())
-
     ev = {
         "ts": now(),
         "shot": args.shot,
         "file": args.file or "",
-        "file_exists": file_exists,
+        "file_exists": False,
         "verdict": args.verdict,
         "note": (args.note or "").strip(),
         "reviewer": args.reviewer or "",
     }
     lp = ledger_path(project)
     try:
+        for key in ("shot", "file", "note", "reviewer"):
+            generation_trace.check_text(ev[key])
         with write_lock(lp):
+            _bind(project, ev, args)
+            if "attempt" not in ev and ev["file"]:
+                ev["file_exists"] = (project / ev["file"]).exists()
             append_jsonl(lp, ev)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f"审核记录写入失败，请先核对账本：{exc}", file=sys.stderr)
         return 4
 
     print(f"已登记 {args.shot}  {args.verdict}")
-    if args.file and not file_exists:
+    if args.file and not ev["file_exists"]:
         print(f"  注意：{args.file} 在项目目录下不存在，已按原文记录")
     print(f"  账本：{lp}")
     return 0
@@ -130,7 +222,7 @@ def _unit(folder: Path):
     return folder.name
 
 
-def expected_shots(project: Path):
+def expected_shots(project: Path, tracked_files=()):
     """从分镜目录推断应该审阅哪些镜。
 
     每集优先读 _manifest.json（生成清单，最权威）；没有则扫视频段目录。
@@ -168,20 +260,33 @@ def expected_shots(project: Path):
     # 按集回退，避免一集有清单时漏掉其他集的视频。
     for f in clips:
         folder = f.parent.parent
-        if folder not in covered:
+        # 追踪回执已给出逻辑镜号。A-v1、A-v2 不能被按文件主名重复算作两镜。
+        if folder not in covered and f not in tracked_files:
             shots.add(f"{_unit(folder)}/{f.stem}")
     return sorted(shots)
 
 
-def analyze(project: Path):
+def analyze(project: Path, *, verify_files=True):
     """返回 (expected, state, gaps)。gaps = 未审阅 或 最后判定为 fail。"""
-    state, bad = load_events(project, fold)
-    expected = expected_shots(project)
+    rows, invalid = task_ledger.history(project)
+    latest = {shot_id(row): row for row in rows}
+    events, bad = load_events(project)
+    bad += invalid
+    state = fold(e for e in events if "attempt" not in e or e["shot"] not in latest
+                 or e["attempt"] == latest[e["shot"]]["attempt"])
+    tracked = {k for k, r in latest.items() if r["trace"]}
+    files = {project / r["artifact"] for r in rows if r["trace"] and r["artifact"]}
+    expected = sorted(set(expected_shots(project, files)) | tracked |
+                      {e["shot"] for e in events if "attempt" in e})
     gaps = []
     for sid in expected:
         e = state.get(sid)
         if e is None:
             gaps.append({"shot": sid, "why": "未审阅"})
+        elif (sid in tracked or "attempt" in e) and not matches(latest.get(sid), e):
+            gaps.append({"shot": sid, "why": "审片与最新生成回执不一致"})
+        elif verify_files and sid in tracked and not artifact_matches(project, latest[sid]):
+            gaps.append({"shot": sid, "why": "审阅后成片缺失或内容改变"})
         elif e.get("verdict") == "fail":
             gaps.append({"shot": sid, "why": "判定 fail 未复检",
                          "note": e.get("note", "")})
@@ -236,7 +341,8 @@ def cmd_gate(args):
         print(f"项目目录不存在：{project}", file=sys.stderr)
         return 2
     try:
-        expected, state, gaps, bad = analyze(project)
+        # 先做轻量判定。全部有批准记录后再统一核对文件，避免读取两次视频。
+        expected, state, gaps, bad = analyze(project, verify_files=False)
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -256,13 +362,22 @@ def cmd_gate(args):
             extra = f"（{g['note']}）" if g.get("note") else ""
             print(f"  {g['shot']}: {g['why']}{extra}")
         print()
-        print("登记方式：python scripts/review_ledger.py mark <项目> "
-              "--shot <上列镜头> --file <看了的文件> --verdict pass")
+        print("实际审阅后使用 review_ledger.py mark 登记结论，已追踪的镜头须带 --attempt N")
         return 1
 
     if bad:
         print(f"账本有 {bad} 行无法解析，请核对后再验收")
         return 1
+    if any("attempt" in e for e in state.values()):
+        try:
+            result = generation_trace.verify(project)
+        except (OSError, ValueError):
+            print("生成台账无法复核，请检查项目目录和文件权限", file=sys.stderr)
+            return 4
+        for finding in result["findings"]:
+            print(f"[{finding['level']} {finding['rule']}] {finding['msg']}")
+        if not result["ok"]:
+            return 1
     print(f"视觉验收通过：{len(expected)}/{len(expected)} 已审阅")
     return 0
 
@@ -387,6 +502,11 @@ def main():
     p1.add_argument("--verdict", required=True, choices=VERDICTS)
     p1.add_argument("--note", default="")
     p1.add_argument("--reviewer", default="")
+    p1.add_argument("--attempt", type=int, help="关联 task_ledger 的某次成功回执")
+    p1.add_argument("--symptom", choices=SYMPTOMS, action="append", default=[], help="观察到的症状，可重复")
+    p1.add_argument("--checked", choices=SYMPTOMS, action="append", default=[], help="实际检查过的症状，可重复")
+    p1.add_argument("--line", choices=("general", "walk"), help="本次评测使用的提示词口径")
+    p1.add_argument("--usable-seconds", type=float, help="实看通过且最终可用的时长，单位秒")
 
     p2 = sub.add_parser("status", help="查看审阅进度")
     p2.add_argument("project")

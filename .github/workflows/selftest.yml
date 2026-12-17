@@ -31,15 +31,17 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: pip install pillow numpy python-docx
-      - name: Selftests (thirty-nine scripts)
+      - name: Selftests (forty-five scripts)
         run: |
           set -e
-          for s in validate_storyboard check_refs check_script init_project make_grid archive_old_docx sync_entity check_double_root check_seams fix_table_pagination qa_batch manifest trim_clips concat_clips gen_script check_scene_plates gen_scene_sheet style_code_blocks lint_prompt studio short_plan estimate_cost task_ledger impact_graph measure_ref review_check review_ledger novel_index check_skill check_contract migrate_storyboard add_toc run_trigger_eval ledger_check cleanup_guard input_freeze archive_history dual_review migrate_short_layout; do
+          for s in validate_storyboard check_refs check_script init_project make_grid archive_old_docx sync_entity check_double_root check_seams fix_table_pagination qa_batch manifest trim_clips concat_clips gen_script check_scene_plates gen_scene_sheet style_code_blocks lint_prompt studio short_plan estimate_cost task_ledger impact_graph measure_ref review_check review_ledger novel_index check_skill check_contract migrate_storyboard add_toc run_trigger_eval ledger_check cleanup_guard input_freeze archive_history dual_review migrate_short_layout prompt_eval generation_trace blind_review continuity media_qc prompt_compiler; do
             echo "== $s =="
             python "scripts/$s.py" --selftest
           done
       - name: Studio routing and backend regression
         run: python -m unittest discover -s tests
+      - name: Prompt evaluation on annotated pairs
+        run: python scripts/prompt_eval.py run examples/prompt-craft/eval-cases.json
       - name: Skill self-check (front-matter / refs / index / TOC)
         run: python scripts/check_skill.py
       - name: "Trigger eval (offline - description vs trigger table)"
@@ -56,6 +58,11 @@ jobs:
           python scripts/studio.py status examples/demo-v3 --json
           python scripts/studio.py check examples/demo-v3
           python scripts/studio.py check examples/demo-v3 --json
+          python scripts/studio.py check examples/continuity --json
+          python scripts/continuity.py history examples/continuity --entity prop.铜钥匙 --json
+          python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.zh.json --target seedance.json --unit 第1集 --shot 01 --json
+          python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.zh.json --target wan.json --json
+          python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.en.json --target ltx.json --json
       - name: Storyboard migration round-trip (C11 coverage)
         run: |
           set -e

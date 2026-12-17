@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.1.0
+  version: 4.2.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -280,15 +280,15 @@ metadata:
 - **技法 B（宫格直生）**：只有梗概时，读 `references/grid-storyboard.md` 生成宫格 JSON（9 宫格配 15s 最稳），拼图用 `scripts/make_grid.py`，一张图直出片段。
 - **每镜先出关键帧**：1–4 张候选、选优作该镜首帧；构图问题在静态图上改（成本约视频段 1/20）。8 段式写法见 `references/frame-industrial.md`。
 - **运镜写到可执行**：只写「缓慢推进」模型自己定速度与落点，必写起点景别、终点景别、耗时三参数；焦距毫米数、环绕半径是设计自用值，写进提示词通常变空词（见 `references/camera-grammar.md`）。
-- **成品提示词落 `06_prompts/第N集/`**：一条镜头一份可直接复制的稿，写清镜头 ID、引用资产版本、表演文件来源。
+- **交稿**。新短剧放在 `08_提示词/第N集/`，沿用旧项目时按实际目录写。每镜保留镜号、引用资产版本和表演来源。短视频把视频提示词写进 `03_脚本/脚本.md` 的分镜表。动作连续时对齐上一镜末态与下一镜起点，见 `references/prompt-craft.md` 第九节的四镜范例。
 
-**门禁**：`python scripts/validate_storyboard.py <json>` PASS；关键帧定稿；`python scripts/lint_prompt.py --line general` 无空词与运镜歧义。
+**门禁**。先跑 `python scripts/validate_storyboard.py sb.json --no-log` 并审核关键帧。视频稿用 `python scripts/lint_prompt.py --text 镜头.md --line general`，短视频表格用 `python scripts/lint_prompt.py --table 脚本.md`。逐镜修复 FAIL，复核 WARN。
 
 ## 09 出片与台账（原出片台）
 
 1. 按素材形态自动选档：首尾帧锁定 / 图生视频 / 多帧一镜 / 全能参考（矩阵见 `references/frame-industrial.md`）。
-2. 逐镜出片，落 `05_shots/第N集/视频段/段NN.mp4`。
-3. 每段登记提示词版本与场景 state（`python scripts/manifest.py`），供同源核对——混源是接缝跳的常见结构性来源。
+2. 逐镜出片，新短剧落 `07_分镜/第N集/视频段/`。结构化镜头意图可用 `prompt_compiler.py compile` 按模型编排。按 `references/generation-quality.md` 用 `generation_trace.py preview` 预检，实际提交后以 `task_ledger.py submit --input-spec` 记账。保存提交次数和原片。
+3. 用 `manifest.py` 登记版本和场景 state。分镜 JSON 可把实际动态稿记入各镜 `video_prompt`，用 `backfill-hash --prompt-field video_prompt` 绑定，`verify` 逐镜复读。勿用首帧文案代填视频稿。命令见 `references/cli-contract.md` 第六节。
 4. 逐集解锁：一集出完、用户确认，再进下一集；重生段数控制在 ~10% 内，超了停下查素材与提示词的系统性问题。
 
 **门禁**：`manifest.py verify` 同源；重生率 ≤10%；批量/付费动作前已按「估算 → 确认 → 记账」走过。
@@ -300,11 +300,11 @@ metadata:
 - **转场决策**：剪辑做还是模型做，四类缝的命名与帧级切点对齐见 `references/transition-editing.md`。
 - **声音四轨**：对白 / 环境音 / 音效 / BGM，音色表与 TTS 落地见 `references/audio-voice.md`。
 - **拼接**：`python scripts/concat_clips.py 05_shots/第N集/视频段` 干跑核对参数一致性，`--apply` 拼接成片（同源走流复制零损失；异参数默认拒绝，先统一生成参数重出该段）；`--cuts-out` 导出切点供接缝复核。拼接前先 `trim_clips.py` 裁整拍，否则切点逐段漂移。
-- **接缝量化**：`python scripts/qa_batch.py <成片目录>` 出底账，量化只做粗筛，内容仍以逐镜视觉验收为准。
+- **接缝量化**：`python scripts/qa_batch.py <成片目录>` 出底账，单镜用 `media_qc.py inspect` 定位画面和声音异常，按需加载本地 CLIP。逐镜视觉验收仍须看原片。
 - **发布包装**：最佳帧作封面 + 1–3 句分享文案（说清是什么 + 一个具体看点）。
 - **发布后诊断**：上线后只看三个数（完播率、前 3 秒留存、互动率），按「留存曲线掉在哪一秒 → 回看那一秒在做什么」定位，一次只改一个变量；三平台分发要剪不同长度而非同一片换文案（见 `references/publish-ops.md`）。
 
-**门禁**：接缝量化通过；视觉验收真看过（文件有效不等于验收通过）；封面与文案齐。
+**门禁**。确认接缝量化通过、封面与文案齐全。逐镜实审，追踪任务用 `review_ledger.py mark --attempt` 登记，再跑 `gate`。用 `prompt_eval.py report` 对照改词前后，不把未审片计为可用。
 
 ## 铁律与核心公式（十段通用）
 
@@ -312,7 +312,7 @@ metadata:
 - **引用即锁定**：@引用素材后禁止再用文字重描该主体外貌（脸型/发型/服装）——ref 与文字是权重冲突不是叠加，重描会让 ref 失效、角色变形；外貌在角色与场景台定稿，镜头提示词只写动作/景别/运镜/光线。同框多角色时 1 主 ref + 其余文字/剪影，红线见 `references/asset-workflow.md`。
 - **三层工艺分离**：素材图=身份证（平光/信息优先）、分镜图=视频首帧（戏剧光/三层景深）、视频段=动作连贯——三层参数不可互套。素材阶段的中性风格词不进分镜图（会压掉戏剧光）；分镜图只写动作、禁止重描外貌。镜头级「先图后视频」工序与自动选档见 `references/frame-industrial.md`。
 - **场景资产（场景板）**：同一场景跨镜复用先建 `S-*` 场景板——Location＋state（如 `S-01@day-crowd`）＋可选 View；场景板管地理、固定锚点、光线、空场与文字政策，分镜只引用场景 ID 与锁定句，不重描外观。同批镜头混用两个 state 即混源，接缝会跳；换代先改场景单再整批换图。写法、反推与验收见 `references/scene-plates.md`。
-- **提示词三种写法**：①清单式（默认，单镜头精准控制）：`@角色名 @场景名，[动作/状态]，[景别代码]，[摄像机运动]，[光线]，[色调]，[风格标签]，[质量增强词]`；②时间轴式（多镜一条/宫格直生/长镜头）：`【风格】【时长】【画幅】` + `0-X秒：[镜头]+[画面]+[动作]` 分段 + `【声音】` + `【参考】@图片1 作为首帧`；③分镜图 8 段式（出每镜关键帧时用）：CHARACTER/BACKGROUND/ACTION/SCENE/CAMERA/LIGHT/TEXT/STYLE，写法与完整示例见 `references/frame-industrial.md`。
+- **提示词三种写法**：①清单式（默认，单镜头精准控制）：`@角色名 @场景名，[动作/状态]，[景别代码]，[摄像机运动]，[光线]，[色调]，[色板]，[动作结束时可见的变化]`；②时间轴式（多镜一条/宫格直生/长镜头）：`【风格】【时长】【画幅】` + `0-X秒：[镜头]+[画面]+[动作]` 分段 + `【声音】` + `【参考】@图片1 作为首帧`；③分镜图 8 段式（出每镜关键帧时用）：CHARACTER/BACKGROUND/ACTION/SCENE/CAMERA/LIGHT/TEXT/STYLE，写法与完整示例见 `references/frame-industrial.md`。
 - **景别代码**：ECU 极端特写 / CU 特写 / MCU 近景 / MS 中景 / LS 全景 / ELS 大远景。画面内运动（人物动作）与摄影机运动分开描述，不混写。
 - **运镜三参数**：每个运镜必写起点景别、终点景别、耗时。只写「缓慢推进」「环绕运镜」等于把速度与落点交给模型，同一条提示词两次生成结果不同。焦距毫米数、环绕半径与角速度是设计自查值（用来验证 4 秒转 360 度这类不可能调度），写进视频提示词通常是空词——把焦距的视觉后果写成可执行描述（「背景被压近、与人物几乎贴合」）。情绪化运镜十式与视角层级见 `references/camera-grammar.md`。
 - **画风三层**：线条（粗细/闭合/描边）、上色（平涂厚涂/阴影软硬/高光形态）、色板（主色/辅助色/禁用色）三层各写一句，只写「韩漫风」「国风」这类名字跨镜必漂。画风与质量词冲突会互相稀释（写实画风配赛璐璐平涂），质量词按画风二选一。转写对照与光影三件套（光源/方向/性质）见 `references/visual-lexicon.md`。
@@ -323,7 +323,7 @@ metadata:
 - **多人戏调度（写分镜前预排）**：同框 2 人以上的戏先排后写——①文字化俯视站位：以固定物件为坐标（谁在门边、桌哪侧、谁挡谁、通道在哪）；②逐拍走位链：谁行动 → 谁看到/听到 → 谁反应 → 谁移动 → 新站位，配角不凭空消失、走位要有时间预算；③视线有目标：看谁、何时转向、何时移开，反应只给在场且知情的人，避免全员同步震惊；④反打检查：左右关系、视线高度、光源方向一致，无意越轴不允许（有意越轴须有中性镜或明确重建方位）。镜头级执行细节与自检项见 `references/agent-prompt.md` 多人场景预排节。
 - **关键帧接力与视频延长**：接力——首镜用序列起始帧作首帧参考，此后截取上一镜尾帧作下一镜首帧参考，保证构图与角色状态连续；延长——连续内容也可上传上一段视频写「将@视频1延长Xs」续写新内容。同一序列内两种衔接方式不混用；编辑/延长/转场决策的完整写法见 `references/transition-editing.md`。
 - **单镜时长下限 1.5 秒**：「单序列 ≤6 镜」是上限，1.5 秒是下限——低于此值模型来不及完成切镜，两镜会糊成一团。上限防拖沓，下限防糊片，两头都要卡。
-- **否定约束配正向清单**：只写「不要 X」，模型要么把 X 相关的一切掐死（画面死板），要么照旧乱加。正确做法是双清单——禁止项 + 允许项，允许项每项带理由/质感参照/动态约束。例：「禁止不出现霓虹光效；允许暖色台灯柔光溢出，参照钨丝灯暖黄，范围限灯罩周围 30cm」。这与否定失效三改法互补：三改法管怎么写对否定，双清单管否定之外什么可以做。
+- **否定约束配正向清单**：只写「不要 X」，模型要么把 X 相关的一切掐死（画面死板），要么照旧乱加。正确做法是双清单——禁止项 + 允许项，允许项每项带理由/质感参照/动态约束。例：「只保留暖色台灯照明，允许柔光溢出，参照钨丝灯暖黄，范围限灯罩周围 30cm」。这与否定失效三改法互补：三改法管怎么写对否定，双清单管否定之外什么可以做。
 - **需求收集防四种走样**：AI 收集需求时容易凭印象瞎问、和气接受敷衍（用户答「高大上/都行」就放过）、自我满足提前结束、编造用户没说的内容。防御=对照六维清单逐项确认、见模糊副词必追问、推断内容标 `[待确认]`。六维：使用场景 / 目标受众 / 平台与时长 / 核心信息 / 现有素材 / 交付形态。详见 `references/short-video-studio.md` 第五节。
 - **发布包装是交付的一部分**：短剧后期台除成片外给封面（最佳帧）与分享文案；短视频发布台要求封面文案、多平台发布文案、话题标签、评论区引导四件齐。只交成片不算交付完成。
 
@@ -426,7 +426,7 @@ metadata:
 | `references/frame-industrial.md` | 出每镜关键帧时；三层工艺分离 / 8 段式写法 / 非人形主角偏置对策 / 4 模选档 / 长提示词并发限流 |
 | `references/prompt-craft.md` | 提示词打不准/漂移时；多素材绑定、作用域与末态法则、时间粒度、否定失效三改法、模型实测档案；词句层的空词替换、抽象词五步、运镜消歧、步态物理锁、完成态、身份块与运动块、五段式、失败编码（配 `scripts/lint_prompt.py`） |
 | `references/transition-editing.md` | 规划转场（剪辑做还是模型做）、缝的类型命名与帧级切点对齐、编辑已有视频、向前/向后延长、集间延长衔接、接龙 |
-| `references/continuity-log.md` | 多集项目一致性管理：连续性账 / 段缝衔接 / Take 记录 / 提示词版本账 / 证据分级 |
+| `references/continuity-log.md` | 多集项目先核对入口、动作和出口。`scripts/continuity.py` 与 `scripts/continuity_source.py` 按分镜建账，`check` 查跨集矛盾，`history` 查角色与物品沿革，`brief` 提取单镜写作要点。另见段缝衔接、Take 记录与证据分级 |
 | `references/audio-voice.md` | 配音/旁白/BGM/音效设计：四轨规划、角色音色表、台词标注公式、Edge TTS 落地、混音检查 |
 | `references/jimeng-seedance-2.5.md` | 用即梦 Seedance 2.5 出片前：能力规格、素材上限、积分参考、提示词规则、审核限制、复测判定（CLI 实查档案） |
 | `references/facs-micro-expression.md` | 写实形态表情写不准、角色表情反复崩时；微表情四区写法、真假笑、强度三档、常用情绪配方 |
@@ -452,7 +452,7 @@ metadata:
 | `scripts/sync_entity.py` | 技能实体同步：备份 → 差异扫描 → 同步 → md5 复核一条链（`--dry-run` 预演 / `--prune` 清多余） |
 | `scripts/check_double_root.py` | 技能双根核对与补链（`.zcode`+`.agents` 双根部署）：内容 md5 + 硬链 samefile 逐件核对；只修「内容相同非硬链」（`--fix`），不一致只报告 |
 | `scripts/check_seams.py` | 成片接缝质量量化检测：对相邻分镜「上一段尾帧 vs 下一段首帧」计算 SSIM／亮度差／色相差／饱和差／运动持续性五维指标＋综合偏差排序（模式 A：分镜目录两两成缝；模式 B：拼接成片＋切点列表）；阈值经人工判定样本校准，用于定位与复核视觉上「不顺」的缝 |
-| `scripts/qa_batch.py` | 一键验收管道：分镜目录 → 接缝量化（复用 check_seams）＋清单同源核对 → 底账 Markdown；混源与超阈一次列清（`--json` 供机读） |
+| `scripts/qa_batch.py`、`scripts/media_qc.py`、`scripts/media_signals.py`、`scripts/media_semantics.py`、`scripts/media_report.py` | 批次查接缝与清单，单镜 `inspect` 测 CUDA 全片技术信号、抽样图文和局部参考，`--save` 建回看页，`verify` 复核原片。见 `references/media-qc.md` |
 | `scripts/manifest.py` | 分镜生成清单：记录每段视频的提示词版本/参考图/场景 state/定稿状态；`verify` 核对「相邻两段是否同源」（混源是接缝跳跃的常见结构性来源） |
 | `scripts/check_scene_plates.py` | 场景板机检：字段完整、ID/state/View 合法、空场与文字政策冲突、光线三件套、字数、敏感词、分镜脚本 S-* 引用跨文件核对 |
 | `scripts/gen_scene_sheet.py` | 场景单生成：数据文件（唯一来源）→ 渲染 md → 可选调 article-format 生成 docx；`--verify` 逐字节回放、`--apply` 写盘、`--docx` 直出 |
@@ -461,13 +461,14 @@ metadata:
 | `scripts/gen_script.py` | 脚本/文档版本生成引擎（单引擎＋数据文件）：按数据里的替换清单逐项校验命中数再写新版；`--verify` 回放验收、`--all` 全量回归（替代逐版复制的快照脚本） |
 | `scripts/fix_table_pagination.py` | docx 分页修复（排版后处理）：表格行不跨页＋跨页表头重复、加粗标题与标签行防孤行、表头行与首数据行同页、操作顺序类短段防页界切半 |
 | `scripts/style_code_blocks.py` | docx 代码块视觉后处理：给等宽字体（Consolas）段落补浅底纹＋左侧竖线、左缩进对齐、`keepLines` 防跨页拆断；pPr 按 schema 顺序插入，`--dry-run` 只统计不写盘 |
-| `scripts/check_worker.py` | 多集只读检查内部进程，复用剧本、分镜及提示词规则，统一从 studio.py check 调用 |
+| `scripts/check_worker.py`、`scripts/check_cache.py` | `studio.py check` 默认全量只读。反复检查大项目可加 `--incremental`，只在本地保存结果摘要。定稿前做全量复核 |
 | `scripts/state_io.py` | 本地存储内部模块，提供进程写锁、原子替换和逐行读取，由脚本调用，测试见 tests/test_backend.py |
-| `scripts/task_ledger.py` | 生成任务台账与成本记账：`submit`/`result`/`cancel` 记事件、`recover` 只查不重生成、`report` 出已花与失败浪费；数据落 `_tasks.jsonl`（事件溯源，追加写） |
+| `scripts/task_ledger.py`、`scripts/generation_trace.py`、`scripts/model_profiles.py`、`scripts/prompt_compiler.py` | `compile` 编排模型专用稿并记录来源区间。`preview` 按模型版本和模式检查参数、引用与写法。新生成用 `submit --input-spec` 记录实际输入。重试可加 `--strategy` 登记单一改法。回执带 `--attempt`，成功时传原片路径。`verify` 查素材顺序、模型、正文、产物和清单变动。`recover` 只查未回执任务，`report` 查实际积分。见 `references/generation-quality.md` |
+| `scripts/prompt_eval.py`、`scripts/quality_report.py`、`scripts/calibration.py`、`scripts/repair_catalog.py`、`scripts/repair_evidence.py` | `run` 核对标注，`report` 计实审和成本，`calibrate` 按集留出，`catalog` 查改法，`strategies` 查同条件改稿、反例及盲评。仅凭实审对照给候选，不能自动升格。详见 `references/evaluation-workflow.md` |
 | `scripts/impact_graph.py` | 改稿影响面依赖图：从分镜 @引用与 S-* 引用建「素材→镜→段」索引，`query` 直接答要重出哪些段并推出成片需重剪；`_impact.json` 是派生文件可随时重建 |
 | `scripts/estimate_cost.py` | 成本前置估算：读分镜 JSON 数镜 × 内置单价表（`jimeng-seedance-2.5.md` 实测）+ 重试余量，未知档位报错不猜；selftest 断言脚本常量与文档不漂移 |
 | `scripts/measure_ref.py` | 对标测量器：`probe` 用 ffmpeg 场景检测测时长/切点/镜长，`diff` 把参考片与自家成片同一把尺对照；拿不到原片时明确报无法测量 |
-| `scripts/review_ledger.py` | **视觉验收账本**：每镜登记一次审阅（看了哪个文件、结论、问题），未审阅或判定 fail 未复检的镜不予通过；`status` 看进度、`gate` 做定稿门禁。解决「未实际查看却声称验收通过」的问题——文件存在、JSON 过机检、拼接 exit 0 都不能替代真看过 |
+| `scripts/review_ledger.py`、`scripts/blind_review.py` | 同镜多版可用 `blind_review.py prepare` 在本地匿名对照，`vote` 记录偏好，`report` 按版本汇总。偏好独立于正式验收。实审后用 `review_ledger.py mark` 记结论，`status` 查缺口，`gate` 核对最新回执与成片 |
 | `scripts/review_check.py` | 审查记录格式机检：结论四档自洽、每条有证据、`PROVISIONAL` 必须写明缺什么证据；只查记录是否空壳，不判内容对错 |
 | `scripts/novel_index.py` | 原著结构索引：编码识别、章节切分、情节点带 quote+offset 可回查、分集章节区间建议；用创作词黑名单锁住与 onlyshot-drama 的职责边界 |
 | `scripts/check_skill.py` | 技能自身体检（其余脚本查项目产物，本脚本查技能本体）：front-matter 白名单、name/description 规范、reference 孤儿与死链、脚本索引覆盖、长文 TOC；`--json` 机读 |
@@ -495,4 +496,4 @@ metadata:
 
 ## 更新记录
 
-**当前版本 4.1.0**（2026-12-14）支持并行检查与串行复查，改进台账并发写入、重试回调校验和预算统计。复刻入口优先查找同目录依赖，再查找两处全局安装。版本号以 `metadata.version` 为准，详见[完整版本史](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。
+**当前版本 4.2.0**（2026-12-17）新增跨镜连续性检查、Seedance / Wan / LTX 提示词编译、生成输入与回执追踪、CUDA 实片质检和双片盲评。支持增量检查、离线评测和改词策略复核。版本号以 `metadata.version` 为准。见 [4.1.0 及以前的记录](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。

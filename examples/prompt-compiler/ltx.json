@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "model": "LTX-Video",
+  "model_version": "0.9.8",
+  "provider": "Lightricks/LTX-Video@50f0aef1297574a4b29acbdb874e3a363a6d5f2e",
+  "width": 960,
+  "height": 544,
+  "fps": 24,
+  "frames": 97,
+  "seed": 8,
+  "parameters": {"pipeline_config": "configs/ltxv-13b-0.9.8-dev.yaml"}
+}

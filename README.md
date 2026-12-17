@@ -1,11 +1,12 @@
 <h1 align="center">AI 短剧与短视频工作室</h1>
 
-<p align="center">让 Agent 把小说改成分集剧本，把一场戏拆成逐镜提示词。也可以只改一句台词。</p>
+<p align="center">把一段小说拆成分集剧本，给每一镜写提示词，出片后查到这一版用了哪张图、改了哪句话。</p>
 
 <p align="center">
-  <a href="https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest"><strong>下载技能</strong></a> ·
-  <a href="https://github.com/QIUZHI27/AI-Short-Drama-Studio/tree/main/examples/demo-v3">示例项目</a> ·
-  <a href="SKILL.md">使用手册</a> ·
+  <a href="#安装与试跑"><strong>安装与试跑</strong></a> ·
+  <a href="https://github.com/QIUZHI27/AI-Short-Drama-Studio/tree/main/examples/demo-v3">完整示例</a> ·
+  <a href="SKILL.md">技能手册</a> ·
+  <a href="https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest">已发布版本</a> ·
   <a href="LICENSE">MIT</a>
 </p>
 
@@ -15,27 +16,23 @@
 
 《雨夜茶棚》的[剧本](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/main/examples/demo-v3/04_剧本/第1集/剧本.md)写到「两人对峙」就收场了。[分镜表](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/main/examples/demo-v3/07_分镜/第1集/sb.json)里，第 6 镜让油灯在两人之间摇曳，第 7 镜切到顾寒按上剑柄的手，第 9 镜退到雨中，只留下窗内的两道剪影。
 
-## 试试这样说
+把原文或作品目录交给支持 Agent Skills 的助手，可以从任一步开始。
 
-| 创作方向 | 发给 Agent 的需求 |
+| 想做什么 | 可以直接这样说 |
 | --- | --- |
-| **短剧** | 把这段小说改成 6 集短剧，先给我分集大纲。 |
-| **短视频**（≤60 秒） | 把茶棚对峙写成 30 秒短视频脚本，列出每一镜的画面和声音。 |
-| **视频复刻** | 保留原片运镜，把顾寒换成参考图里的人。 |
+| 小说改短剧 | 把这段小说改成 6 集短剧，先给我分集大纲，每集结尾留一个悬念。 |
+| 60 秒内短视频 | 把茶棚对峙写成 30 秒竖屏脚本，列出每一镜的画面、声音和时长。 |
+| 接着改已有作品 | 第 2 集改成顾寒没有拔剑，找出受影响的分镜和提示词，其他镜头先保留。 |
+| 检查连续性 | 上一集铜钥匙换到了左手，帮我查下一集第一次出现时还在不在左手。 |
+| 比较两次出片 | 隐藏版本名，把两版放在一起看。先判断哪版松手时碗能稳稳落桌，再看改词和成本。 |
 
-**已有作品？** 给出作品目录，Agent 会先查看进度。改稿时可以指定某集某场，查看哪些镜头受影响。出片后，看整片检查接缝，逐段核对动作和表情。
+视频复刻另有[七步流程](SKILL.md)。切镜、提示词和换人生成依次需要外部技能 `shot-cut-calibrator`、`viggle-remake-prompt`、`viggle-first-pass-automation`。切点要先确认，一采完成后既看整片，也逐段复核。
 
-**复刻需要额外技能。** 工作室跟踪七步进度。切镜、写提示词和换人生成分别需要 `shot-cut-calibrator`、`viggle-remake-prompt` 和 `viggle-first-pass-automation`。
+## 安装与试跑
 
-## 安装技能
+**当前 main 源码为 v4.2.0。** 使用新版提示词编译、生成追踪和实片质检，请按下方步骤从源码安装。也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录，功能以压缩包版本为准。
 
-1. 从[最新版本](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`。
-2. 解压后，将整个 `ai-short-drama-studio` 文件夹放进宿主的技能目录，例如 `~/.agents/skills/`。
-3. 在支持 Agent Skills 的工具中打开作品目录，带上原文或素材，告诉 Agent 想先做哪一步。
-
-## 本地试跑
-
-用 Python 3.12 检查《雨夜茶棚》，无需模型或 API 密钥。示例项目随源码提供。
+用 Python 3.12 在源码目录试跑。示例随源码提供，以下检查和提示词预览无需模型或 API 密钥，不向生成平台提交任务。
 
 ```bash
 git clone https://github.com/QIUZHI27/AI-Short-Drama-Studio.git
@@ -44,7 +41,49 @@ python scripts/studio.py status examples/demo-v3
 python scripts/studio.py check examples/demo-v3
 ```
 
-`status` 显示制作进度和下一步。`check` 核对分镜、素材引用和剧本，示例应显示 **全部通过（3 项）**。
+`status` 显示进度和下一步。`check` 核对分镜、素材引用和剧本，示例应显示 **全部通过（3 项）**。
+
+在 PowerShell 或 Bash 中执行以下命令，将技能装到当前用户的 Agents 目录。第一行预览差异，第二行执行安装。更新已有技能时会先备份，默认保留目标独有文件。
+
+```bash
+python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio" --dry-run
+python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
+```
+
+## 为不同模型写同一镜
+
+在[编译示例](https://github.com/QIUZHI27/AI-Short-Drama-Studio/tree/main/examples/prompt-compiler)里，Seedance 按动作节拍组织画面和对白，Wan 把机位、空间和动作写成连续叙述。LTX 需要作者提供英文叙述，编译时保留原句对白。
+
+```bash
+python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.zh.json --target seedance.json --include-content
+python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.zh.json --target wan.json --include-content
+python scripts/prompt_compiler.py compile examples/prompt-compiler --intent intent.en.json --target ltx.json --include-content
+```
+
+以上命令只预览。去掉 `--include-content` 可隐藏完整输入。确认后用 `--output` 新建输入文件，按[编译与追踪指南](references/generation-quality.md#从镜头意图编译模型稿)登记实际提交的模型版本、参数、参考素材顺序和回执。
+
+## 从改稿到审片
+
+| 制作时的问题 | 从哪里查 |
+| --- | --- |
+| 改了一场戏，需要重查哪些镜头？ | 用 [`studio.py check 作品 --incremental`](references/evaluation-workflow.md#增量检查) 复查改动，[连续性台账](references/continuity-log.md)按镜追踪人物、道具和状态变化。 |
+| 改词解决了什么问题？ | 用 [20 组原稿与改稿](references/generation-quality.md#离线评测)核对文字规则。手指松开后碗还粘在手上，可查 F19 的[改词示例](references/evaluation-workflow.md#改词示例)。 |
+| 为什么同一镜这次变了？ | 通过[生成记录](references/generation-quality.md#定位变化)比对实际输入、参考图内容和顺序，定位单镜改词或成片替换。 |
+| 哪几秒值得回看？ | [实片质检](references/media-qc.md)标出疑似黑帧、冻结、闪变、静音和音画时长偏差。加 `--save` 生成回看页，可选本地 CLIP 对照文字、参考图和采样帧。 |
+| 哪版更值得保留？ | 对有回执的同镜两版做[匿名双片盲评](references/evaluation-workflow.md#双片盲评)，再按[改词策略](references/evaluation-workflow.md#改词策略复核)复核偏好、首轮可用率和每可用秒积分。 |
+
+试跑[两集八镜示例](https://github.com/QIUZHI27/AI-Short-Drama-Studio/tree/main/examples/continuity)和提示词评测，查看一把铜钥匙的去向、单镜写作要点和 F19 的修改建议。
+
+```bash
+python scripts/studio.py check examples/continuity
+python scripts/continuity.py history examples/continuity --entity prop.铜钥匙
+python scripts/continuity.py brief examples/continuity --unit 第1集 --shot 3
+python scripts/prompt_eval.py run examples/prompt-craft/eval-cases.json
+python scripts/prompt_eval.py catalog --symptom F19
+python scripts/generation_trace.py preview examples --input-spec prompt-craft/seedance25.example.json --symptom F19
+```
+
+**检查原片**需要 ffprobe、支持 CUDA 解码和 `scale_cuda` 的 FFmpeg，以及支持 CUDA 的 PyTorch。自动检查只提示需要回看的片段，正式验收由审片人记录。详见[环境、阈值与检查范围](references/media-qc.md)。
 
 ---
 
