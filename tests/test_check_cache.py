@@ -20,7 +20,8 @@ class CheckCacheTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "项目"
+        # Windows 的 TEMP 可能是 8.3 短路径，模拟 lstat 时须与项目入口使用同一路径。
+        self.root = Path(tmp.name).resolve(strict=True) / "项目"
         shutil.copytree(DEMO, self.root, ignore=shutil.ignore_patterns(".studio"))
         self.file = self.root / ".studio" / check_cache.FILENAME
         self.script = self.root / "04_剧本/第1集/剧本.md"
