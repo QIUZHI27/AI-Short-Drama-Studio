@@ -40,12 +40,12 @@ from pathlib import Path
 if __package__:
     from . import generation_trace, repair_catalog
     from .manifest import prompt_hash
-    from .state_io import append_jsonl, read_jsonl, write_lock
+    from .state_io import append_jsonl, commerce_project, read_jsonl, write_lock
 else:
     import generation_trace
     import repair_catalog
     from manifest import prompt_hash
-    from state_io import append_jsonl, read_jsonl, write_lock
+    from state_io import append_jsonl, commerce_project, read_jsonl, write_lock
 
 LEDGER_NAME = "_tasks.jsonl"
 STATUSES = ("success", "failed", "cancelled")
@@ -239,6 +239,8 @@ def _replay(events, rows=None):
                                "trace": trace, "model": ev.get("model") or "", "job_id": s["job_id"],
                                "prompt_sha256": s["prompt_sha256"], "actual_credits": 0.0,
                                "artifact": "", "artifact_sha256": ""}
+                if s["job_id"] and "est_credits" in ev:
+                    active[key]["est_credits"] = ev["est_credits"]
                 if "strategy" in ev:
                     active[key]["strategy"] = ev["strategy"]
                 rows.append(active[key])
@@ -380,6 +382,16 @@ def cmd_submit(args, root, state):
         ev.update(trace=trace, model=trace["model"], prompt_sha256=digest)
     if args.est_credits is not None:
         ev["est_credits"] = args.est_credits
+    if commerce_project(root):
+        if __package__:
+            from .commerce import guard_submit
+        else:
+            from commerce import guard_submit
+        try:
+            ev["est_credits"] = guard_submit(root, args, ev.get("trace", {}).get("sha256"))
+        except ValueError as exc:
+            print(f"带货任务未登记：{exc}", file=sys.stderr)
+            return 3
     if args.note:
         ev["note"] = args.note
     append_jsonl(ledger_path(root), ev)

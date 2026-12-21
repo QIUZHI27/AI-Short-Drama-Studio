@@ -25,13 +25,14 @@ NOARG_MUST_BE_2 = [
     "check_script", "lint_prompt", "estimate_cost", "check_seams", "qa_batch",
     "short_plan", "studio", "task_ledger", "manifest", "review_ledger",
     "impact_graph", "measure_ref", "novel_index", "prompt_eval", "generation_trace", "blind_review",
-    "continuity", "prompt_compiler", "media_qc",
+    "continuity", "prompt_compiler", "media_qc", "commerce",
 ]
 
 DEMO = "examples/demo-v3"
 
 # I2：这些调用在 exit 0/1 时必须输出可解析 JSON
 JSON_CALLS = [
+    ("commerce wrong profile", ["commerce.py", "check", DEMO, "--stage", "release", "--json"]),
     ("studio status", ["studio.py", "status", DEMO, "--json"]),
     ("studio check", ["studio.py", "check", DEMO, "--json"]),
     ("validate_storyboard",

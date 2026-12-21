@@ -388,6 +388,10 @@ def load_config(root: Path):
             raise ConfigError(f"请先修复 {f}：{exc}") from exc
     else:
         cfg["form"] = detect_form_by_dirs(root) or "drama"
+    if cfg.get("profile") == "commerce" and cfg["form"] != "short":
+        raise ConfigError("commerce 仅用于单条短视频，不能覆盖短剧或复刻")
+    if os.path.lexists(root / "02_项目/commerce") and cfg.get("profile") != "commerce":
+        raise ConfigError("发现带货计划但 studio.json 未标明 profile=commerce，请先核对工程配置")
     if not cfg.get("title"):
         cfg["title"] = root.name
     return cfg
@@ -837,9 +841,24 @@ def collect(root: Path):
     else:
         post_done = sum(1 for x in per if x["final"] > 0)
         detail = (f"已出 {post_done}/{total} 集成片" if us else "尚无成片")
+    business = None
+    if cfg.get("profile") == "commerce":
+        if __package__:
+            from . import commerce
+        else:
+            import commerce
+        business = commerce.check(root, "release", quick=True)
+        if not business.get("script_ready"):
+            stages[4] = stage("script", 0, 1, business["message"], names)
+        if not business.get("artifact_sha256"):
+            stages[8] = stage("video", 0, 1, "待核对带货成片和当前剪辑单", names)
+        post_done = int(business["ok"])
+        detail = "带货交付 · " + business["message"]
     stages.append(stage("post", post_done, total, detail, names))
 
     next_stage = pick_next(stage_list=stages)
+    if business and not business.get("script_ready"):
+        next_stage = stages[4]
     warnings = impact_warnings(root, us, paths)
 
     return {
@@ -852,6 +871,7 @@ def collect(root: Path):
         "episodes": len(eps) if form == "drama" else 1,  # short/replica 都是单条
         "configured_episodes": cfg["episodes"],
         "publish_files": len(pub),
+        **({"profile": "commerce", "commerce": business} if business else {}),
         "stages": stages,
         "next": next_stage,
         "warnings": warnings,
@@ -1236,6 +1256,10 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=())
             stale_impact = ("_impact.json 已过期（分镜有更新）——"
                             f"重跑 python scripts/impact_graph.py build {root}")
 
+    if cfg.get("profile") == "commerce":
+        # 报价和权利随时间失效。此项不进入增量缓存。
+        checks.append(("commerce 带货阶段核验",
+                       [py, str(HERE / "commerce.py"), "check", str(root), "--stage", "auto", "--json"]))
     if incremental:
         if __package__:
             from . import check_cache
@@ -1450,6 +1474,7 @@ def render_board(info):
     label = {"done": "完成", "active": "进行中", "pending": "待开始", "skip": "可跳过"}
     now_key = info["next"]["key"] if info["next"] else None
     is_short = info.get("form") == "short"
+    business = info.get("commerce")
     kind = "短视频工作室" if is_short else "短剧工作室"
     cells = []
     for i, s in enumerate(info["stages"], 1):
@@ -1461,7 +1486,19 @@ def render_board(info):
             f'<div class="prog">{s["done"]}<small>/{s["total"]}</small></div>'
             f'<div class="det">{esc(s["detail"])}</div></div>')
 
-    if is_short:
+    if business:
+        # 只显示核验结果。历史包、空脚本、无收据视频不能把业务状态点亮。
+        kind = "带货短视频工作室"
+        card_title = "单条核验"
+        statuses = (("脚本与证据", business.get("script_ready")),
+                    ("当前成片", business.get("artifact_sha256")),
+                    ("发布包", business["ok"] and business.get("release_sha256")),
+                    ("发布授权", business.get("publication_authorized")))
+        headers = "".join(f"<th>{name}</th>" for name, _ in statuses)
+        row = "".join('<td class="y">已核对</td>' if done else '<td class="n">待核对</td>'
+                      for _, done in statuses)
+        ep_table = f"<table><tr>{headers}</tr><tr>{row}</tr></table>"
+    elif is_short:
         e = info["episodes_detail"][0] if info["episodes_detail"] else None
         if e:
             segs = e["segments"] or e["final"]
@@ -1499,13 +1536,20 @@ def render_board(info):
 
     if info["warnings"]:
         warn_html = "".join(f'<p class="warn">{esc(w)}</p>' for w in info["warnings"])
+    elif business:
+        warn_html = '<p class="empty">核验结果取自生成看板时的文件和有效期，交付前请复查。</p>'
     else:
         warn_html = '<p class="empty">上游产物均早于下游，没有待回流的改稿。</p>'
 
     nxt = info["next"]
-    if nxt:
-        cmd = ("python scripts/studio.py check ." if not is_short
-               else "python scripts/short_plan.py --script 02_script/脚本.md")
+    if business:
+        key = "script" if not business.get("script_ready") else "release"
+        command = f'python scripts/commerce.py check "作品目录" --stage {key} --json'
+        next_html = (f'<div class="next"><b>{esc(business["message"])}</b>'
+                     f'<span class="hint">在工作室根目录运行，将“作品目录”换成本片路径。发布授权单独核对，命令不外发。</span>'
+                     f'<code class="cmd">{esc(command)}</code></div>')
+    elif nxt:
+        cmd = "python scripts/studio.py check ."
         next_html = (f'<div class="next">当前焦点段：<b>{esc(nxt["name"])}</b>'
                      f'<span class="hint">{esc(nxt["detail"])}</span>'
                      f'<code class="cmd">{cmd}</code>'
@@ -1657,6 +1701,49 @@ def project_form(root):
     return form
 
 
+def _version_count(text):
+    # “一条片做两个版本”是两版。优先读明确的版本数，避免把“第十三版”当成“三版”。
+    number = r"(?<![第\d零一二两三四五六七八九十])(\d+|[零一二两三四五六七八九十]+)"
+    match = re.search(number + r"(?:版|个版本|个不同版本|[种个]不同风格)", text)
+    if not match and re.search(r"a[/、]b|ab测试", text):
+        return 2
+    if not match:
+        match = re.search(number + r"(?:条|款视频|个带货视频)", text)
+    if not match:
+        return 1
+    token = match[1].replace("两", "二")
+    if token.isdecimal():
+        return int(token) if len(token) < 7 else 0
+    digits = "零一二三四五六七八九"
+    if re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", token):
+        a, b = token.split("十")
+        return (digits.index(a) if a else 1) * 10 + (digits.index(b) if b else 0)
+    return digits.index(token) if len(token) == 1 else 0
+
+
+def _commerce_scope(text):
+    """排除仅调研、选品和静态素材请求，保留同一句里的明确视频交付。"""
+    positive = re.sub(r"(?:不要|不用|无需|不需要|不必|别|不)(?:再)?(?:拍摄?|制作|做|生成|出)?"
+                      r"(?:带货|卖货|电商|商品)?(?:短?视频|短片|口播|分镜|脚本)", "", text)
+    production = re.search(r"(?:然后|再|并|同时|接着|，|,)(?:帮我|给我)?(?:拍摄?|制作|做|生成|写|剪)"
+                           r".{0,24}(?:视频|口播|脚本|分镜|短片|短剧|带货片)", positive)
+    if not production and (
+            re.search(r"调研.{0,18}(github|仓库|开源|项目)|(?:方案|项目|功能)怎么接入|带货.{0,12}(接入方案|融合方案|代码维护)", text)
+            or (re.search("带货|电商|商品视频|卖货", text) and re.search(
+                r"(?:github|开源|仓库).{0,18}(?:分析|接入|调研|对比|提案|研究)|"
+                r"(?:调研|分析|查一下|研究).{0,30}(?:营销|打法|策略|运营|怎么样|做得如何)|"
+                r"^(?:请|帮我|请帮我)?(?:调研|仅分析|只分析|仅调研|只调研)", text))):
+        return "项目调研或维护"
+    if not production and re.search("只做选品|仅做选品|只选品|仅选品", positive):
+        return "仅选品需求"
+    if not re.search("视频|口播|脚本|分镜|短片|短剧|带货片|原片|运镜", positive):
+        if re.search("商品主图|商品详情图|电商主图|详情页|产品主图|商品图", positive):
+            return "仅商品图片需求，可用 ecom-prompt-sop"
+        if "选品" in positive:
+            return "仅选品需求"
+    return None
+
+
 def route_request(request, root=None):
     """只给出调用目标，写盘、确认和生成由 Agent 按任务范围处理。"""
     def ask(reason):
@@ -1664,11 +1751,23 @@ def route_request(request, root=None):
 
     try:
         existing = project_form(root) if root else None
+        previous = load_config(root).get("profile") if existing else None
     except ValueError as exc:
         return ask(str(exc))
     text = re.sub(r"\s+", "", request.lower())
     if not text:
         return ask("需要制作或修改什么？")
+    reason = _commerce_scope(text)
+    if reason:
+        return {"action": "skip", "reason": reason}
+    no = r"(?:不要|不用|不必|不需要|无需|不|别|非)(?:做|拍|走|加)?"
+    negative = bool(re.search(no + r"(?:带货|电商|卖货)", text))
+    # 选择不挂车与取消商品宣传是两个决定。单独“不挂车”也不能触发带货模式。
+    text = re.sub(no + r"(?:挂车|挂商品卡)", "", text)
+    selling = not negative and bool(re.search(
+        r"带货|卖货|挂车|商品卡|商品(?:图)?(?:演示|展示|口播|种草|短?视频|广告)|电商|tiktokshop|shoppablevideo|productvideo", text))
+    if previous == "commerce" and negative:
+        return ask("当前为带货工程，请指定独立普通短视频目录，以免跳过商品核验。")
     if re.search(r"安装|部署|修复代码|优化.{0,8}(?:路由|触发)|怎么使用|有什么区别|如何安装|写.{0,5}单元测试", text):
         return {"action": "skip", "reason": "工具维护或咨询"}
     text = re.sub(r"(?:不要|不用|不做|不必|别|无需|不是|不)(?:做|走|用|再|要)?(?:视频复刻|复刻|换人|短剧|短视频|多集|重做下游|出片|生成)", "", text)
@@ -1677,10 +1776,10 @@ def route_request(request, root=None):
     episodes = re.search(r"(?<!第)(?<!\d)(\d+)集", text)
     serial = re.search(r"多集|跨集|分集|第[零一二三四五六七八九十百两\d]+集|[两二三四五六七八九十百\d]+集|连续剧|扩成系列|shortdrama|\d+episodes?", text)
     replica = re.search(r"复刻|切镜|拆镜|换人|换角|换脸|人物替换|角色替换|换成我的|保留.{0,5}运镜|运镜保留|一采|二采|viggle|remake|replace.{0,10}(actor|person)", text)
-    short = re.search(r"短视频|口播|短片|单条|一条(?!分镜|提示词)|发布台|shortvideo|reel", text)
+    short = selling or re.search(r"短视频|口播|短片|单条|一条(?!分镜|提示词)|发布台|shortvideo|reel", text)
     drama = re.search(r"短剧|漫剧|动态漫|剧集", text)
     if not existing and not replica and not serial and not drama and not re.search(
-            r"视频|口播|短片|发布台|脚本|竖屏|广告|分镜|提示词|剧本|角色卡|切镜|拍片|出片|第\d+场|shortvideo|reel", text):
+            r"视频|口播|短片|发布台|脚本|竖屏|广告|分镜|提示词|剧本|角色卡|切镜|拍片|出片|第\d+场|shortvideo|reel|productvideo|带货片", text):
         return {"action": "skip", "reason": "无工作室制作意图"}
     if replica and re.search(r"复刻.{0,5}(菜谱|食谱|网页|网站|界面|代码)|球赛换人|比赛换人", text) and not re.search("视频|镜头|原片", text):
         return {"action": "skip", "reason": "非视频复刻"}
@@ -1688,7 +1787,8 @@ def route_request(request, root=None):
         return ask("请指定已有复刻项目目录，以便恢复台账。")
     if replica and serial:
         return ask("要按原片复刻，还是制作连续剧集？请分别指定作品目录。")
-    if existing and not (serial or replica or drama or re.search("短视频|短片|扩成系列", text)):
+    if existing and not (serial or replica or drama or re.search("短视频|短片|扩成系列", text)
+                         or (selling and re.search("带货视频|商品视频|卖货视频|带货片|productvideo", text))):
         intent = existing
     elif replica:
         intent = "replica"
@@ -1713,8 +1813,20 @@ def route_request(request, root=None):
         return {"action": "skip", "reason": "无工作室制作意图"}
     result = {"action": "route", "form": form, "existing": bool(existing),
               "skill": "ai-short-drama-studio"}
+    if form == "short" and (selling or previous == "commerce"):
+        if existing and previous != "commerce":
+            return ask("已有普通短片。请明确启用带货检查（commerce.py enable 先预览）或另建带货工程。")
+        count = _version_count(text)
+        if count < 1:
+            return ask("请给出正整数版本数。")
+        result.update(profile="commerce", variant_count=count)
+        if count > 1:
+            result["campaign"] = "先做基准片，经审核后用 commerce.py variants 预览扩版"
     if existing:
         result["status"] = [sys.executable, str(HERE / "studio.py"), "status", str(root), "--json"]
+    if result.get("profile") == "commerce" and re.search(r"复盘|对比.{0,25}(?:成交|点击|转化)", text):
+        result.update(stage="report", mode="single", entry="commerce.py report", required=["活动目录", "聚合 CSV"])
+        return result
     if form == "replica":
         if (re.search(r"(?:只|仅).{0,4}(切镜|切片|拆镜)", text)
                 or (not existing and re.search("切镜|拆镜", text) and not re.search("复刻|换人|替换|一采|二采", text))):
@@ -1755,12 +1867,16 @@ def route_request(request, root=None):
                       else "full" if re.search(r"全流程|从零|从头", text) else "single")
     if result["mode"] == "full":
         result["stage"] = "concept"
-    if not existing and root and form == "drama" and serial and not episodes:
+    if not existing and result.get("profile") == "commerce" and seconds is None:
+        result["before_init"] = "建档前核对单条目标秒数，仅写稿可直接进行"
+    elif not existing and root and form == "drama" and serial and not episodes:
         result["before_init"] = "新建前核实总集数，单阶段交付无需建项目"
     elif not existing and root:
         argv = [sys.executable, str(HERE / "studio.py"), "init", str(root), "--form", form]
         if form == "short" and seconds:
             argv += ["--target", str(seconds)]
+        if result.get("profile") == "commerce":
+            argv += ["--profile", "commerce"]
         if form == "drama" and episodes:
             argv += ["--episodes", episodes[1]]
         result["init_if_requested"] = argv
@@ -1792,6 +1908,10 @@ def init_replica_hint(root: Path):
 def cmd_init(args):
     root = Path(args.root).resolve()
     form = args.form or "drama"
+    profile = getattr(args, "profile", None)
+    if profile and (form != "short" or args.aspect != "9:16"):
+        print("带货模式仅支持 --form short 和 --aspect 9:16", file=sys.stderr)
+        return 2
 
     # 复刻形态不走七目录：目录由外部技能 init 建立（2026-12-06）
     if form == "replica":
@@ -1810,6 +1930,13 @@ def cmd_init(args):
         return 2
     cfg_file = root / STUDIO_NAME
     already = cfg_file.is_file()
+    if profile and existing and (not already or load_config(root).get("profile") != profile):
+        print("不覆盖旧工程，已有短片请先用 commerce.py enable 预览", file=sys.stderr)
+        return 2
+    if profile and any(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
+                       for p in [cfg_file, *(root / d for d in SHORT_TOP_DIRS), root / "02_项目/commerce"]):
+        print("不能在链接目录内初始化带货工程", file=sys.stderr)
+        return 2
     root.mkdir(parents=True, exist_ok=True)
     # 目录表随形态走：短视频 6 目录独立骨架，短剧 11 目录（2026-12-06 完全隔离）
     names = LAYOUT_SHORT if form == "short" else LAYOUT_V3
@@ -1838,7 +1965,7 @@ def cmd_init(args):
         for sub in ("视频段", "成片", "审核", "废弃"):
             (shots / sub).mkdir(parents=True, exist_ok=True)
         script = sp / SCRIPT_NAMES["short"]
-        if not script.exists():
+        if not script.exists() and not profile:
             script.write_text(
                 "# 短视频脚本\n\n"
                 "（本文件=短端口播稿+分镜表。目标时长写进 studio.json 的 target_seconds；"
@@ -1868,7 +1995,17 @@ def cmd_init(args):
                     "episodes": args.episodes, "created": now(), "layout": "v3"})
         if form == "short":
             cfg["target_seconds"] = args.target
+        if profile:
+            cfg["profile"] = profile
         save_config(root, cfg)
+
+    if profile:
+        if __package__:
+            from .commerce_script import init_templates
+        else:
+            from commerce_script import init_templates
+        init_templates(root, new_project=not already)
+        print("带货工程 · 请先填写 02_项目/commerce/ 的商品、授权、证据与镜头计划。")
 
     kind = "短视频工作室" if form == "short" else "短剧工作室"
     print(f"{kind}已就绪：{root}")
@@ -2579,6 +2716,7 @@ def main():
     p_init.add_argument("--episodes", type=int, default=1)
     p_init.add_argument("--aspect", default="9:16")
     p_init.add_argument("--model", default="seedance-2.5")
+    p_init.add_argument("--profile", choices=("commerce",), help="仅新六目录 short 工程的电商带货模式")
     p_init.add_argument("--form", choices=FORMS, default="drama",
                         help="drama=多集短剧（默认）/ short=单条短视频 / "
                              "replica=视频复刻（只给引导，目录由外部技能建）")

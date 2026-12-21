@@ -14,6 +14,17 @@ else:
     import fcntl
 
 
+def commerce_project(root: Path):
+    """计划遗失或标记被移除时仍走带货校验，不退回按分镜登记。"""
+    if os.path.lexists(root / "02_项目/commerce"):
+        return True
+    try:
+        cfg = json.loads((root / "studio.json").read_text(encoding="utf-8-sig"))
+        return isinstance(cfg, dict) and cfg.get("profile") == "commerce"
+    except (ValueError, OSError, RecursionError):
+        return False
+
+
 @contextmanager
 def write_lock(path: Path, timeout=10.0):
     """锁住同一文件的完整读改写。锁文件常驻，进程退出后由系统释放锁。"""

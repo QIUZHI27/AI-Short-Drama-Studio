@@ -147,6 +147,7 @@ elif rc in (0, 1):
 | 脚本 | `--json` | 说明 |
 |---|---|---|
 | `studio.py status` | 有 | 十段进度、焦点段、成本、影响面 |
+| `commerce.py` 全部子命令 | 有 | [单品带货](commerce-video.md)。`check --stage script/generate/render/release/auto` 任选一个阶段。按 `ok` 和 `state` 判定，`ready` 仅指所选阶段。写入命令缺省预览，传 `--apply` 才写入。未通过或待批准退出 1，参数错误退出 2 |
 | `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。输出 `results[]` |
 | `continuity.py init/check/history/brief/refresh` | 有 | 建模板、检查、按实体查询、提取单镜要点、人工核准后更新单镜指纹 |
 

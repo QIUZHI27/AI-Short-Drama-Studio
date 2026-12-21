@@ -24,10 +24,10 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from .state_io import source_files
+    from .state_io import commerce_project, source_files
     from .validate_storyboard import load
 else:
-    from state_io import source_files
+    from state_io import commerce_project, source_files
     from validate_storyboard import load
 
 HERE = Path(__file__).resolve().parent
@@ -121,6 +121,22 @@ def cmd_estimate(args):
     if args.duration <= 0 or not math.isfinite(args.retry) or args.retry < 0:
         print("时长须为正数，重试比例须为非负有限数", file=sys.stderr)
         return 2
+    if src.is_dir() and commerce_project(src):
+        if __package__:
+            from . import commerce
+        else:
+            import commerce
+        try:
+            result = commerce.estimate(src, retry=args.retry)
+        except commerce.ERRORS as exc:
+            print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False) if args.json else str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(f"带货 {result['shot_count']} 镜，生成 {result['shots']} 项，"
+                  f"待提交 {result['remaining_cost']} 分，含实扣、在途和余量 {result['total']:g} 分")
+        return 0
     problems = []
     try:
         shots, detail = count_shots(src, problems)

@@ -1,9 +1,9 @@
 ---
 name: ai-short-drama-studio
-description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
+description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.2.0
+  version: 4.3.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -25,6 +25,8 @@ metadata:
 | **短剧**（默认） | `drama` | 11 目录 + 集级子目录（`第N集/`），逐集解锁 | 十段路由 | 本仓脚本 |
 | **短视频** | `short` | **独立 6 目录**（`01_资产/02_项目/03_脚本/04_分镜/05_发布/06_云端AI key/`），无集子目录，单条交付 | 十段路由（首末段改名脚本台/发布台），09 段含双轨审核 | 本仓脚本 |
 | **视频复刻** | `replica` | `00_输入/01_切片/02_提示词/03_一采/04_审核/05_任务记录/06_二采/07_人物替换/08_云端AI key/` | **七步流程** | 外部技能（本仓只做治理层识别） |
+
+**单品带货**沿用短视频六目录。路由返回 `profile=commerce` 时，先读 [带货流程](references/commerce-video.md)，新作品用 `studio.py init 作品目录 --form short --profile commerce --target 15`，时长按实际需求填写。只写稿时交付脚本、证据和缺拍清单。多个版本保留 `variant_count`，先做 A，获准后再建独立变体。现有普通短片先用 `commerce.py enable 作品目录 --dry-run` 预览。单纯调研、主图、选品跳过制作，系列短剧和原片复刻沿用原入口。带货工程用 `commerce.py check 作品目录 --stage release --json` 复核交付。人工分别核对商品、逐段、整片与披露方式。费用、素材外传、对外发布各自确认，不能将脚本通过、渲染成功或生成内部发布包视作授权。
 
 三种形态的边界：
 
@@ -74,8 +76,6 @@ metadata:
 
 **判定顺序**：先看是否点名阶段（单阶段/修订优先）→ 再看是否指定权威输入（接力）→ 都不是才走全流程。
 **核心边界**：一次只执行一个阶段；未经用户明确要求与确认，不改其他阶段已定内容；缺资料只问最小项，不补造整套上游。
-
-**选形态**：一次交付一条且总时长 ≤60 秒 → 短视频（`studio.py init <目录> --form short --target 60`，独立 6 目录，末段名为发布台）；多集、角色延续、集间衔接 → 短剧（默认 11 目录）；手上已有真人/成片、要换人或复刻运镜 → 视频复刻（外部技能七步）。**三套目录零重名**，脚本凭顶层目录名判形态；短视频扩成系列要新建短剧项目并搬内容，不能原地升级。短视频的时长预算、三档节奏、Hook 六分类、发布包见 `references/short-video-studio.md`。
 
 ## 触发示例（命中即可直接开工）
 
@@ -130,6 +130,9 @@ metadata:
 | 「照这条爆款视频/链接做一版」（给参考视频） | 对标参考流程 |
 | 「写一条 60 秒以内的短视频脚本」 | 短视频形态 → 脚本台 |
 | 「这个脚本念完要多少秒/超时长了吗」 | `scripts/short_plan.py` |
+| 「给这款水杯做 5 条 15 秒的电商带货视频」 | `scripts/studio.py` 路由至 short + commerce，先核对商品证据，再按 `references/commerce-video.md` 制作 A |
+| 「只写商品演示的口播脚本，别生成视频」 | `references/commerce-script.md` 与 `scripts/commerce.py` 的 script 检查 |
+| 「对比两版带货视频的商品卡点击和成交」 | `references/commerce-campaign.md` 的授权导出与复盘 |
 | 「前 3 秒钩子怎么写才留人」 | Hook 六分类（`references/short-video-studio.md`） |
 | 「短视频拍完还要准备什么才能发」 | 发布台（封面/文案/标签/评论引导） |
 | 「一镜多长才不会被模型糊成一团」 | 单镜 1.5s 下限（通用机制） |
@@ -408,6 +411,8 @@ metadata:
 
 ## 参考文件与脚本索引
 
+单品带货按阶段加载 [总流程与审批](references/commerce-video.md)、[商品证据与样例](references/commerce-script.md)、[剪辑与回看](references/commerce-media.md)、[活动与复盘](references/commerce-campaign.md)。统一入口 `scripts/commerce.py` 调用 `scripts/commerce_script.py`、`scripts/commerce_jobs.py`、`scripts/commerce_media.py`、`scripts/commerce_campaign.py`。辅助模块无需单独执行。
+
 | 文件 | 何时读 |
 |---|---|
 | `references/stage-router.md` | 开工时；十段定义、四种入口模式、阶段间最小输入、回退与下游过期标记、控制文件职责 |
@@ -482,18 +487,10 @@ metadata:
 | `scripts/input_freeze.py` | **输入快照冻结**：`freeze` 记下每镜引用的资产 sha256，`check` 在提交前比对——资产被改动/缺失/新增都会报出并退出非零，防「生成过程中资产被换掉导致产物与账本对不上」 |
 | `scripts/archive_history.py` | **文档归档**：修订前把旧版复制进 `02_项目文档/history/`，每类型上限 10 条、内容与上一版相同则跳过；超额淘汰移到 `_pruned/` 不删除。补上「旧版移 history」一直是纸面规定的问题 |
 
-## 工作流副本
-
-`workflows/` 收录三个 ComfyUI 工作流的只读副本及其来源与模型依赖，供换机器核对与排障。
-
-| 文件 | 用在哪 |
-|---|---|
-| `Krea2-双采极清生图流-高级采样器版.json` | 首帧生成（Krea2 双采文生图，30 节点） |
-| `Remake_本地一采.json` | 复刻第 3 步一采（六段式提示词 + 6 图槽 + 17 帧续跑） |
-| `本地二采_成片直传.json` | 复刻第 6 步本地二采（上传带音轨的一采成片和对应原片，精修后输出 24fps） |
-
-短剧和短视频由本仓脚本管理，复刻由外部技能执行。工作流是 UI 格式，直接 POST 给 `/prompt` 会被拒，需先用 `ui_workflow.load_api()` 转 API 格式。详见 `workflows/README.md` 的出处、模型清单与自定义节点依赖。
+工作流副本、出处与模型依赖见 [workflows/README.md](workflows/README.md)。Krea2 首帧、一采与二采文件是 UI 格式，向 ComfyUI 提交前须用 `ui_workflow.load_api()` 转换。
 
 ## 更新记录
 
-**当前版本 4.2.0**（2026-12-17）新增跨镜连续性检查、Seedance / Wan / LTX 提示词编译、生成输入与回执追踪、CUDA 实片质检和双片盲评。支持增量检查、离线评测和改词策略复核。版本号以 `metadata.version` 为准。见 [4.1.0 及以前的记录](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。
+**4.3.0**（2026-12-21）短视频可按需启用单品带货。新增商品证据与报价校验、实拍和生成片段混剪、主音轨与商品审片页、分项批准、独立变体和聚合 CSV 复盘。普通短片、短剧、复刻无需迁移。版本号以 `metadata.version` 为准。
+
+**4.2.0**（2026-12-17）新增跨镜连续性检查、Seedance / Wan / LTX 提示词编译、生成输入与回执追踪、CUDA 实片质检和双片盲评。支持增量检查、离线评测和改词策略复核。见 [4.1.0 及以前的记录](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。

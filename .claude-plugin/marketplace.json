@@ -5,12 +5,12 @@
   },
   "metadata": {
     "description": "AI 短剧与短视频工作室，支持小说改编、分镜提示词、连续性检查和实片审核，可对接视频复刻技能",
-    "version": "4.2.0"
+    "version": "4.3.0"
   },
   "plugins": [
     {
       "name": "ai-short-drama-studio",
-      "description": "从分集剧本到逐镜审片，可从任一制作阶段进入。支持跨集连续性检查，按 Seedance、Wan 和 LTX 编译提示词，追踪生成输入、回执与成本，用 CUDA 检查实片并对照两版盲评。",
+      "description": "从分集剧本到逐镜审片，可从任一制作阶段进入。支持跨集连续性检查，按 Seedance、Wan 和 LTX 编译提示词，追踪生成输入、回执与成本，用 CUDA 检查实片并对照两版盲评。单品带货可核对商品证据、生成审片页并复盘多版本。",
       "source": "./",
       "strict": false,
       "skills": [

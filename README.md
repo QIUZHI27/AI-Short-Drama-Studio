@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**当前 main 源码为 v4.2.0。** 使用新版提示词编译、生成追踪和实片质检，请按下方步骤从源码安装。也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录，功能以压缩包版本为准。
+**本份源码为 v4.3.0。** 使用新版单品带货、提示词编译、生成追踪和实片质检，请按下方步骤从源码安装。也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录，功能以压缩包版本为准。
 
 用 Python 3.12 在源码目录试跑。示例随源码提供，以下检查和提示词预览无需模型或 API 密钥，不向生成平台提交任务。
 
@@ -49,6 +49,18 @@ python scripts/studio.py check examples/demo-v3
 python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio" --dry-run
 python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 ```
+
+## 做一条能核对商品证据的带货短片
+
+在技能根执行以下命令。将“活动/A”替换为技能目录之外的新作品路径。建档后，先按[商品与脚本样例](references/commerce-script.md)补齐商品卡、授权素材、逐句证据和分镜。空模板会列出待补材料。
+
+```bash
+python scripts/studio.py route "给这款水杯做两版15秒带货视频"
+python scripts/studio.py init 活动/A --form short --profile commerce --target 15
+python scripts/commerce.py check 活动/A --stage script --json
+```
+
+只交脚本可以停在这里。需要成片时，按[带货流程](references/commerce-video.md)核对报价和音画，渲染使用 FFmpeg、CUDA 与 NVENC。逐段、整片、商品和披露方式全部核对后才能打包。要比较两版开场，使用[单变量扩版和复盘](references/commerce-campaign.md)。命令只处理本地文件，不会自动花费、上传或发片。
 
 ## 为不同模型写同一镜
 
