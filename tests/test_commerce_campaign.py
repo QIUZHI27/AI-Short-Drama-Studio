@@ -275,6 +275,13 @@ class CampaignTests(unittest.TestCase):
         old = self.row(observed_at="2025-01-03T00:00:00Z", views="333")
         result = self.report(self.row(), self.row(), old, self.row("B", product_clicks="30"))
         self.assertEqual(result, c.report(self.root, self.csv))
+        if os.name == "nt":
+            # Windows CI 的 TEMP 可能包含 RUNNER~1，CLI 传入的活动根则已展开为长名称。
+            import ctypes
+            buf = ctypes.create_unicode_buffer(32768)
+            size = ctypes.windll.kernel32.GetShortPathNameW(str(self.root), buf, len(buf))
+            self.assertTrue(0 < size < len(buf))
+            self.assertEqual(result, c.report(self.root.resolve(), Path(buf.value) / self.csv.name))
         self.assertEqual(result["snapshots"], 2)
         self.assertEqual(result["superseded"], 2)
         self.assertEqual(result["quality"]["A"]["summary"]["tracked"], 0)
@@ -345,6 +352,13 @@ class CampaignTests(unittest.TestCase):
             c.report(self.root, self.csv)
         with self.assertRaises(ValueError):
             c.report(self.root, Path("../performance.csv"))
+        with tempfile.TemporaryDirectory() as sibling:
+            outside = Path(sibling) / self.csv.name
+            outside.write_bytes(self.csv.read_bytes())
+            with self.assertRaisesRegex(ValueError, "活动目录"):
+                c.report(self.root, outside)
+        with self.assertRaises(ValueError):
+            c.report(self.root, self.root / ".." / self.root.name / self.csv.name)
         with self.assertRaises(ValueError):
             c.report(self.root, Path("A/06_云端AI key/data.csv"))
         data = self.report(self.row(attribution="", currency="", retention_definition=""))

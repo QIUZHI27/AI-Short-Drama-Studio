@@ -603,10 +603,21 @@ def report(root: Path, csv_path: Path):
     posts, quality = _registered(root, data, locked)
     name = Path(csv_path)
     if name.is_absolute():
-        name = name.relative_to(root)
+        # Windows 同一活动根可写成长名称或 8.3 短名称。只核对根目录的身份，
+        # 下级路径保留原样交给 _file 逐层检查，不能提前 resolve 掉链接或 ..。
+        prefix = Path(*name.parts[:len(root.parts)])
+        if prefix != root and (os.name != "nt" or prefix.drive.lower() != root.drive.lower()
+                               or ".." in prefix.parts or not _ordinary(prefix).samefile(root)):
+            raise ValueError("请指定活动目录内的 CSV")
+        name = name.relative_to(prefix)
     if name.suffix.lower() != ".csv":
         raise ValueError("请指定活动目录内的 CSV")
-    snapshots, count = _snapshots(_file(root, name.as_posix()), data["campaign_id"], posts)
+    path = _file(root, name.as_posix())
+    # 短名称也不能隐藏密钥目录等禁用路径。
+    canonical = path.resolve(strict=True).relative_to(root)
+    if canonical != name:
+        path = _file(root, canonical.as_posix())
+    snapshots, count = _snapshots(path, data["campaign_id"], posts)
     groups = {}
     for key in sorted(snapshots):
         _, dims, sample = snapshots[key]
