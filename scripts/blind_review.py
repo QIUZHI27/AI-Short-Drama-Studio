@@ -18,9 +18,11 @@ from pathlib import Path, PureWindowsPath
 if __package__:
     from . import generation_trace as trace
     from . import state_io, task_ledger
+    from . import studio_ui as ui
 else:
     import generation_trace as trace
     import state_io
+    import studio_ui as ui
     import task_ledger
 
 
@@ -359,96 +361,191 @@ def report(root):
     return result
 
 
-PAGE = """<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:;
-style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>分镜对照 · 匿名盲评</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#101417;color:#eff3ef;font:16px/1.65 system-ui,sans-serif}
-main{max-width:1320px;margin:auto;padding:clamp(12px,3vw,42px)}
-h1{margin:0;font-size:clamp(22px,3vw,36px)}p{color:#aebdbd;margin:6px 0 16px}
-section{display:grid;grid-template-columns:1fr 1fr;gap:12px}article{min-width:0;border-radius:12px;
-background:#1d252b;overflow:hidden}h2{font-size:18px;color:#b4f2ca;margin:7px 14px}
-video{display:block;width:100%;height:clamp(220px,51vh,620px);background:black;object-fit:contain}
-nav,footer{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;align-items:center}
-button,input{border:1px solid #536568;background:#202a30;color:inherit;font:inherit;border-radius:7px;
-padding:7px 14px}button{cursor:pointer}button:hover,button[aria-pressed=true]{background:#b4f2ca;color:#14271b}
-button:focus-visible,input:focus-visible{outline:3px solid #87b5ff}
-input{font:14px/2 monospace;flex:1 1 340px;min-width:0}hr{border:0;border-top:1px solid #344248}
-small{color:#aebdbd}#info{font-size:14px}
-@media(max-width:560px){video{height:36vh}section{gap:5px}button{padding:6px 10px}}
-</style>
-<main><h1>哪一版更适合这一镜？</h1>
-<p>先看人物和动作是否自然，再看运镜、道具与切点。可同时播放两版，也可逐条核对声音。</p>
-<section>
-<article><h2>A</h2><video aria-label="片段 A" controls muted playsinline preload="auto" src="__LEFT__"></video></article>
-<article><h2>B</h2><video aria-label="片段 B" controls muted playsinline preload="auto" src="__RIGHT__"></video></article>
-</section>
-<nav aria-label="播放控制"><button id="play">同时播放</button><button id="stop">暂停两版</button>
-<button id="replay">从头对照</button><span id="info" role="status"></span></nav>
-<hr><footer aria-label="选择偏好"><button data-choice="A">更喜欢 A</button><button data-choice="B">更喜欢 B</button>
-<button data-choice="tie">平局</button><button data-choice="both_bad">都差</button>
-<input readonly aria-label="投票参数" placeholder="选好后在这里复制投票参数"></footer>
-<p>本页只生成投票参数。将选中的参数交给项目操作者，用 blind_review.py vote 登记。未登记视为未评。</p>
-<small>盲评仅统计偏好。原片字节保持不变，声音、水印或嵌入信息可能透露来源。请另行完成正式审片。</small>
-</main>
-<script>
-const videos = [...document.querySelectorAll('video')], infoBox = document.querySelector('#info');
-let session = 0, linked = false;
-function stopBoth() {
-  session++; linked = false;
-  videos.forEach(v => v.pause());
-  infoBox.textContent = '';
+COMPARE_CSS = """
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.pair article{position:relative}
+.pair video{width:100%;height:clamp(216px,43vh,620px);border-radius:12px;border:1px solid var(--line)}
+.pair h2{position:absolute;z-index:1;top:12px;left:12px;width:34px;height:34px;display:grid;place-items:center;
+font:650 19px var(--mono);color:#fff;border-radius:8px;background:#101419e8;border:1px solid #ffffff55;pointer-events:none}
+.pair.stacked{grid-template-columns:minmax(0,1fr)}.pair.stacked video{height:36vh}
+.scrub{display:flex;align-items:center;gap:16px;margin:8px 0}.scrub input{flex:1;height:36px;margin:0;cursor:pointer}
+#time{color:var(--light);font:15px var(--mono)}.tools{gap:8px 12px}.tools .speed{margin-left:auto}
+.sound{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+#info,#selection{font-size:14px;margin-top:10px}.panel{margin-top:20px}
+.decision{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px}
+.choices,.result{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.choices button[aria-pressed=true]{border-color:var(--light);box-shadow:inset 0 -3px var(--green)}
+.result{flex:1 1 446px}.result input{flex:1;font:14px var(--mono);background:var(--code)}
+#selection{color:var(--light)}#selection.error{color:var(--bad)}
+@media(max-width:1000px){.tools .speed{margin-left:0}.tools{gap:8px}.decision{gap:10px}.choices{width:100%}}
+@media(max-width:680px){.pair{gap:6px}.pair h2{top:6px;left:6px;width:26px;height:26px;font-size:16px}
+.pair video{height:clamp(156px,30vh,300px)}.pair.stacked video{height:clamp(170px,29vh,310px)}
+.tools button,.choices button{padding:8px}.tools{gap:6px}.scrub{gap:8px}#time{font-size:13px}
+.choices{display:grid;grid-template-columns:repeat(2,1fr)}.result input{flex-basis:100%}
+.result button{width:100%}.sound{order:2}.sound select{padding-inline:8px}}
+"""
+
+COMPARE_SCRIPT = """
+const videos=$$('video'), info=$('#info'), play=$('#play'), slider=$('#position');
+const sound=$('#sound'), applySpeed=speedControl(videos);
+const corrections=new WeakMap();
+for(const control of $$('[data-enhanced]'))control.hidden=false;
+let session=0, linked=false, seeking=false, busy=false;
+function limit(){return Math.min(...videos.map(v=>v.duration));}
+function clock(){
+  const end=limit(), time=Math.min(...videos.map(v=>v.currentTime));
+  if(Number.isFinite(end)&&end>0){
+    slider.disabled=false;slider.max=end;
+    if(!seeking)slider.value=time;
+    $('#time').textContent=(+slider.value).toFixed(2)+' / '+end.toFixed(2)+' s';
+    slider.setAttribute('aria-valuetext',(+slider.value).toFixed(2)+' 秒');
+  }
 }
-const errorHint = () => { stopBoth(); infoBox.textContent = '无法同时播放，请检查浏览器是否支持原片格式。'; };
-videos.forEach(v => {
-  v.addEventListener('error', errorHint);
-  v.addEventListener('pause', () => {if (linked && v.paused) stopBoth();});
-  v.addEventListener('ended', () => {if (linked && v.ended) stopBoth();});
+function signal(text,error=false){
+  message(info,text,error);
+  play.disabled=linked||busy;
+}
+function stopBoth(text='已暂停',error=false){
+  session++;linked=false;busy=false;
+  videos.forEach(v=>v.pause());
+  signal(text,error);
+}
+function finishBoth(){
+  // 解码较快的一侧可能先结束。两侧都回到共同末点，不用先到的事件判定片长。
+  const end=limit();
+  stopBoth('已到共同末点，两版已暂停。较长片段可单独继续播放。');
+  for(const v of videos)if(v.currentTime!==end)v.currentTime=end;
+  clock();
+}
+function failure(){
+  const index=videos.findIndex(v=>v.error);
+  stopBoth(index<0?'播放受限，请检查视频格式，或分别点击两侧播放器。':
+    '片段 '+(index?'B':'A')+' 无法播放，请检查文件和编码。另一版可单独播放。',true);
+}
+function setSound(value){
+  videos.forEach((v,i)=>v.muted=String(i)!==value);
+  sound.value=value;
+}
+sound.onchange=()=>setSound(sound.value);
+videos.forEach((v,i)=>{
+  v.addEventListener('volumechange',()=>{
+    if(!v.muted)setSound(String(i));
+    else if(videos.every(p=>p.muted))sound.value='mute';
+  });
+  v.addEventListener('error',failure);
+  v.addEventListener('seeking',()=>{
+    const target=corrections.get(v);
+    corrections.delete(v);
+    if(!linked || (target!==undefined && Math.abs(v.currentTime-target)<.06))return;
+    const time=Math.min(limit(),v.currentTime);
+    stopBoth('已暂停 · 两版对齐到所选时间');
+    for(const side of videos)if(side.currentTime!==time)side.currentTime=time;
+    clock();
+  });
+  v.addEventListener('pause',()=>{
+    if(!linked || !v.paused)return;
+    if(v.ended || v.currentTime>=limit())finishBoth();
+    else stopBoth();
+  });
+  v.addEventListener('ended',()=>{if(linked&&v.ended)finishBoth();});
+  v.addEventListener('loadedmetadata',clock);
+  v.addEventListener('timeupdate',clock);
 });
-async function startBoth(reset) {
-  stopBoth();
-  const id = session, deadline = performance.now() + 12000;
-  const t = reset || videos.some(v => v.ended) ? 0 : Math.min(...videos.map(v => v.currentTime));
-  infoBox.textContent = '等待两版就绪…';
-  try {
-    videos.forEach(v => {if (v.currentTime !== t) v.currentTime = t; v.playbackRate = 1;});
-    while (videos.some(v => v.seeking || v.readyState < 3)) {
-      if (videos.some(v => v.error) || performance.now() > deadline) return errorHint();
-      await new Promise(resolve => requestAnimationFrame(resolve));
-      if (session !== id) return;
+async function startBoth(reset){
+  stopBoth();busy=true;
+  const id=session, deadline=performance.now()+12000;
+  signal('等待两版就绪…');
+  try{
+    const t=reset||videos.some(v=>v.ended||v.currentTime>=limit())?0:Math.min(...videos.map(v=>v.currentTime));
+    for(const v of videos)if(v.currentTime!==t)v.currentTime=t;
+    applySpeed();
+    while(videos.some(v=>v.seeking||v.readyState<3)){
+      if(videos.some(v=>v.error)||performance.now()>deadline)return failure();
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      if(id!==session)return;
     }
-    await Promise.all(videos.map(v => v.play()));
-    if (session !== id) return;
-    linked = true; infoBox.textContent = '';
-    let nextCorrection = 0;
-    function sync(now) {
-      if (session !== id) return;
-      if (videos.some(v => v.ended || v.paused)) return stopBoth();
-      const [a, b] = videos, delta = a.currentTime - b.currentTime;
-      if (Math.abs(delta) > 0.06 && now >= nextCorrection && !a.seeking && !b.seeking) {
-        const ahead = delta > 0 ? a : b;
-        ahead.currentTime = Math.min(a.currentTime, b.currentTime);
-        nextCorrection = now + 250;
+    await Promise.all(videos.map(v=>v.play()));
+    if(id!==session)return;
+    busy=false;linked=true;signal('同步播放中 · 任一版暂停时两版同时停下');
+    let nextCorrection=0;
+    function sync(now){
+      if(id!==session)return;
+      if(videos.some(v=>v.ended||v.currentTime>=limit()))return finishBoth();
+      if(videos.some(v=>v.paused))return stopBoth();
+      const [a,b]=videos, delta=a.currentTime-b.currentTime;
+      if(Math.abs(delta)>0.06&&now>=nextCorrection&&!a.seeking&&!b.seeking){
+        const ahead=delta>0?a:b, time=Math.min(a.currentTime,b.currentTime);
+        corrections.set(ahead,time);ahead.currentTime=time;
+        nextCorrection=now+250;
       }
       requestAnimationFrame(sync);
     }
     sync(performance.now());
-  } catch {if (session === id) errorHint();}
+  } catch {if(id===session)failure();}
 }
-document.querySelector('#play').onclick = () => startBoth(false);
-document.querySelector('#stop').onclick = stopBoth;
-document.querySelector('#replay').onclick = () => startBoth(true);
-const buttons = [...document.querySelectorAll('[data-choice]')], output = document.querySelector('input');
-buttons.forEach(b => b.onclick = () => {
-  buttons.forEach(other => other.setAttribute('aria-pressed', String(b === other)));
-  output.value = '--pair __PAIR__ --choice ' + b.dataset.choice;
-  output.focus(); output.select();
+play.onclick=()=>startBoth(false);
+$('#stop').onclick=()=>stopBoth();
+$('#replay').onclick=()=>startBoth(true);
+slider.oninput=()=>{
+  const t=Number(slider.value);
+  seeking=true;stopBoth('两版已暂停 · 拖动进度条核对同一时刻');
+  for(const v of videos)v.currentTime=t;
+  clock();
+};
+slider.onchange=slider.onblur=()=>{seeking=false;clock();};
+$('#stack').onclick=e=>{
+  const stacked=$('.pair').classList.toggle('stacked');
+  e.currentTarget.setAttribute('aria-pressed',String(stacked));
+};
+clock();if(videos.some(v=>v.error))failure();
+const choices=$$('[data-choice]'), output=$('#vote'), copy=$('#copy'), selection=$('#selection');
+let revision=0;
+choices.forEach(b=>b.onclick=()=>{
+  revision++;
+  choices.forEach(other=>other.setAttribute('aria-pressed',String(b===other)));
+  output.value='--pair __PAIR__ --choice '+b.dataset.choice;
+  copy.disabled=false;
+  message(selection,'已选「'+b.textContent+'」 · 复制参数交给项目操作者登记。可继续改选。');
 });
-</script></html>
+copy.onclick=async()=>{
+  const id=++revision, text=output.value;
+  try{
+    await navigator.clipboard.writeText(text);
+    if(id===revision)message(selection,'参数已复制，尚未登记。请交给项目操作者。');
+  }catch{
+    if(id!==revision)return;
+    output.focus();output.select();
+    message(selection,'浏览器未允许复制。已选中参数，请手动复制，尚未登记。',true);
+  }
+};
 """
+
+PAGE = ui.page(
+    "匿名盲评", "分镜对照", f"""
+    <div class="intro"><div><h1>哪一版更适合这一镜？</h1>
+    <p>先看人物、动作与运镜，再切换声音核对口型。同步播放以较短片段为准。</p></div>
+    <button id="stack" aria-pressed="false" data-enhanced hidden>上下排列</button></div>
+    <section class="pair" aria-label="匿名片段">
+    <article><h2>A</h2><video aria-label="片段 A" controls muted playsinline preload="auto" src="__LEFT__"></video></article>
+    <article><h2>B</h2><video aria-label="片段 B" controls muted playsinline preload="auto" src="__RIGHT__"></video></article>
+    </section>
+    <div class="scrub" data-enhanced hidden><input type="range" aria-label="同步定位两版（秒）" id="position" min="0" step="0.01" value="0" disabled>
+    <span id="time">— / — s</span></div>
+    <div class="tools" role="group" aria-label="播放控制" data-enhanced hidden>
+    <button class="primary" id="play">{ui.icon('play')}同时播放</button>
+    <button id="stop">{ui.icon('stop')}暂停两版</button><button id="replay">{ui.icon('repeat')}从头对照</button>
+    {ui.speed()}<label class="sound">声音<select id="sound" aria-label="声音来源">
+    <option value="mute">静音</option><option value="0">只听 A</option><option value="1">只听 B</option></select></label></div>
+    <p id="info" role="status" data-enhanced hidden>拖动进度条可同步定位。也可以单独播放任一版。</p>
+    <noscript>请分别播放两版，将对照编号 __PAIR__ 和偏好（A、B、平局、都差）交给项目操作者登记。</noscript>
+    <section class="panel" id="preference" data-enhanced hidden><h2>选择偏好</h2>
+    <div class="decision"><div class="choices" role="group" aria-label="选择偏好">
+    <button data-choice="A" aria-pressed="false">更喜欢 A</button><button data-choice="B" aria-pressed="false">更喜欢 B</button>
+    <button data-choice="tie" aria-pressed="false">平局</button><button data-choice="both_bad" aria-pressed="false">都差</button></div>
+    <div class="result"><input id="vote" readonly aria-label="投票参数" placeholder="选择后生成投票参数">
+    <button id="copy" disabled>{ui.icon('copy')}复制参数</button></div></div>
+    <p id="selection" role="status">本页只生成参数。项目操作者需用 blind_review.py vote 登记。</p></section>
+    <footer>对照播放可能有少量时间偏差。声音、水印或嵌入信息可能透露来源。盲评仅统计偏好，请另行完成正式审片。</footer>
+    """, css=COMPARE_CSS, script=ui.CONTROLS + COMPARE_SCRIPT, meta="双片对照 · 不自动投票")
 
 
 def selftest():

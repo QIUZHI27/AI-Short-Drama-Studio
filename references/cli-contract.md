@@ -158,6 +158,7 @@ elif rc in (0, 1):
 | `studio.py route` | 默认 | `read_only=true` 时 `command` 为只读参数数组，查询不会建档。遇到需要澄清的范围返回 `action=clarify` 并退出 2 |
 | `studio.py status` | 有 | 十段或复刻七步，`next` 为生产阶段，`guide` 为接续动作。`--episode N` 设置 `focus_episode`，`--brief --json` 只返回识别字段与 `guide` |
 | `studio.py board` | 无 | 默认不运行机检。`--check` 和 `--require-review` 失败也生成看板并退出 1。复刻使用外部审核，前者仅展示进度，后者退出 2 |
+| `dual_review.py` | 有 | `--json` 和 `--no-write` 都不写页面。单集摘要包含 `segments/whole/ready/gaps/out`，`--all --json` 返回 `ready/out/episodes[]`，每集有 `episode` 和单集摘要。`ready` 只统计两轨是否有文件。缺轨退出 1，输出冲突、目录错误或误用复刻根退出 2 |
 | `commerce.py` 全部子命令 | 有 | [单品带货](commerce-video.md)。`check --stage script/generate/render/release/auto` 任选一个阶段。按 `ok` 和 `state` 判定，`ready` 仅指所选阶段。写入命令缺省预览，传 `--apply` 才写入。未通过或待批准退出 1，参数错误退出 2 |
 | `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。定稿可加 `--require-review`，输出 `results[]` |
 | `review_ledger.py gate` | 有 | 逐镜验收。返回 `ok`、`expected`、`reviewed`、`bad_lines`、`findings` 和 `summary`，不含审片备注 |

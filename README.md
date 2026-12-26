@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.5.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.6.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
@@ -66,6 +66,14 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 | 定稿前核对 | `python scripts/studio.py board "作品目录" --require-review` | 全项目检查加逐镜验收记录。仅生成本地快照，不会对外发布 |
 
 看板是离线快照，作品有改动时请重新生成。短剧、短片按产物显示十段进度。复刻请用 `board "作品目录"` 查看七步记录，`--require-review` 不适用。切片确认、整片与逐片审核仍由用户在外部技能中完成。详见[接续与检查](references/studio-workflow.md#二十段与产物)。
+
+## 打开本地审片页
+
+1. **从看板定位问题。** 点“查看修复建议”，再点集号回到分集表。修好后选中并复制命令框中的复查命令，替换作品目录再运行。看板本身不执行命令。
+2. **核对整片和片段。** 短剧用 `python scripts/dual_review.py "作品目录/07_分镜" --all`，打开 `07_分镜/审核/双轨审核总入口.html`。普通短视频用 `python scripts/dual_review.py "作品目录/04_分镜"`，打开 `04_分镜/审核/双轨审核.html`。先看接缝，再按段号或文件名找片。每个文件都有临时清单，刷新即清空。[双轨审核说明](references/segment-review.md#五双轨审核重要)列出了各轨检查项。
+3. **定位细节。** [实片复核](references/media-qc.md#本地回看与复核)按时间点回看，可切换观察框。[双片盲评](references/evaluation-workflow.md#双片盲评)支持同步拖动和单侧听音。[带货审片](references/commerce-media.md#环境和复核)可筛出含报价或主张的镜头，点时间段对照原件与证据。
+
+用支持对应视频编码的浏览器打开页面即可。审片页使用本机媒体，请保留页面与素材的相对位置。页面上的勾选、播放和偏好选择都不会写入正式审片记录。
 
 ## 做一条能核对商品证据的带货短片
 

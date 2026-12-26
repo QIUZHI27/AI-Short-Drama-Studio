@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.5.0
+  version: 4.6.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -448,14 +448,14 @@ metadata:
 | `scripts/check_refs.py` | 素材与引用核对：@引用名 vs `03_assets/`（v2 回退 `素材/`）文件名——断链引用（Error）/ 待补标注（Warning）/ 闲置素材（Warning）；`--bindings` 多素材绑定自检 |
 | `scripts/check_script.py` | 05 段剧本机检：集号与目录一致（Error）、模板占位残留（Error）、`待补/待核` 标注（Warning）、@引用清单、钩子与收尾是否敷衍、场次编号连续、台词时长预算（`--target` 核对）。`studio.py check` 已串入 |
 | `scripts/init_project.py` | 多集项目脚手架：生成七目录骨架（含 `10_发布/` 与 `11_云端AI key/` 四个空 Key 文件）与集级子目录（不含 studio.json；要配置文件用 `studio.py init`） |
-| `scripts/dual_review.py` | 双轨审核页生成（只服务短剧/短视频；对复刻根 exit 2 拒建，复刻走 `04_审核/`）：扫 `视频段/`、`成片/` 与 `_ledger.json` → 出一份静态 HTML（轨一整片播放器 + 六项整片检查；轨二逐段卡片 + 五项逐段检查，段号/gate 徽章/版本数）；`--all` 多集批量（每集一页 + 总入口页）、`--json` 机读、`--no-write` 只报告；两轨齐才 exit 0 |
+| `scripts/dual_review.py` | 短剧和普通短视频用同一播放器核对整片与片段，支持片单筛选、逐文件临时清单、核对采用版本。`--all` 每集一页加总入口，`--json` 与 `--no-write` 只读。两轨有文件才退出 0，仍须人工审片。复刻根退出 2，走 `04_审核/` |
 | `scripts/short_plan.py` | 短视频脚本机检：口播字数是否落在目标时长可听区间、单镜 ≥1.5s、时间轴断档、钩子小节存在且非敷衍、发布包三件是否齐；`--target` 反推口播字数与镜头数 |
-| `scripts/studio.py`、`scripts/studio_guide.py`、`scripts/studio_board.py` | `route` 分流，`init` 建档，`status` 看下一步，`check --brief` 定位失败，`board` 生成十段或复刻七步看板。短剧 `check --episode N` 含共用检查，定稿用全项目 `check --require-review` |
+| `scripts/studio.py`、`scripts/studio_guide.py`、`scripts/studio_board.py`、`scripts/studio_ui.py` | `route` 分流，`init` 建档，`status` 看下一步，`check --brief` 定位失败，`board` 生成十段或复刻七步看板，修复建议与集号互链。短剧 `check --episode N` 含共用检查，定稿用全项目 `check --require-review` |
 | `scripts/archive_old_docx.py` | docx 交付版本管理：旧版自动移入 `_旧版归档/`（保留清单 / `--dry-run` 预览 / 占用容错） |
 | `scripts/sync_entity.py` | 技能实体同步：备份 → 差异扫描 → 同步 → md5 复核一条链（`--dry-run` 预演 / `--prune` 清多余） |
 | `scripts/check_double_root.py` | 技能双根核对与补链（`.zcode`+`.agents` 双根部署）：内容 md5 + 硬链 samefile 逐件核对；只修「内容相同非硬链」（`--fix`），不一致只报告 |
 | `scripts/check_seams.py` | 成片接缝质量量化检测：对相邻分镜「上一段尾帧 vs 下一段首帧」计算 SSIM／亮度差／色相差／饱和差／运动持续性五维指标＋综合偏差排序（模式 A：分镜目录两两成缝；模式 B：拼接成片＋切点列表）；阈值经人工判定样本校准，用于定位与复核视觉上「不顺」的缝 |
-| `scripts/qa_batch.py`、`scripts/media_qc.py`、`scripts/media_signals.py`、`scripts/media_semantics.py`、`scripts/media_report.py` | 批次查接缝与清单，单镜 `inspect` 测 CUDA 全片技术信号、抽样图文和局部参考，`--save` 建回看页，`verify` 复核原片。见 `references/media-qc.md` |
+| `scripts/qa_batch.py`、`scripts/media_qc.py`、`scripts/media_signals.py`、`scripts/media_semantics.py`、`scripts/media_report.py`、`scripts/review_legacy.py` | 批次查接缝与清单，单镜 `inspect` 测 CUDA 全片技术信号、抽样图文和局部参考。`--save` 建按时间定位的回看页，`verify` 核对原片与对应版本页面。见 `references/media-qc.md` |
 | `scripts/manifest.py` | 分镜生成清单：记录每段视频的提示词版本/参考图/场景 state/定稿状态；`verify` 核对「相邻两段是否同源」（混源是接缝跳跃的常见结构性来源） |
 | `scripts/check_scene_plates.py` | 场景板机检：字段完整、ID/state/View 合法、空场与文字政策冲突、光线三件套、字数、敏感词、分镜脚本 S-* 引用跨文件核对 |
 | `scripts/gen_scene_sheet.py` | 场景单生成：数据文件（唯一来源）→ 渲染 md → 可选调 article-format 生成 docx；`--verify` 逐字节回放、`--apply` 写盘、`--docx` 直出 |
@@ -488,6 +488,7 @@ metadata:
 工作流副本、出处与模型依赖见 [workflows/README.md](workflows/README.md)。Krea2 首帧、一采与二采文件是 UI 格式，向 ComfyUI 提交前须用 `ui_workflow.load_api()` 转换。
 
 ## 更新记录
+**4.6.0**（2026-12-26）制作看板可在修复建议和受影响剧集间跳转，取消定位后保留筛选。双轨审核用一个播放器按需切换整片和片段，修复跨目录链接及段号与版本号混淆。盲评支持联动回放、倍速与单侧听音。实片可按时间点复查观察区域，带货审片可按报价或主张筛选并逐镜回放。页面勾选和偏好选择不写入正式审核记录。v4.5.0 的实片报告和带货收据仍按原页面复验。
 
 **4.5.0**（2026-12-26）建档能识别中文集数和时长，查询进度、待回执或漏审只读现有记录。短剧可用 `status` 和 `check` 的 `--episode N` 聚焦一集，`--brief` 先给下一步或待修位置。空白剧本模板会提示补写。短剧和短片用 `board --check` 生成可筛选的离线看板，检查失败也能查看。`--require-review` 仍核对全项目。复刻看板展示七步进度，审核仍由用户在外部技能中完成。
 

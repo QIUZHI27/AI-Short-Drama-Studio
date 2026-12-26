@@ -1,5 +1,6 @@
 """技术信号和语义证据仅用于定位。用模拟后端测接口，GPU 回归另行验证。"""
 import copy
+import hashlib
 import json
 import shutil
 import subprocess
@@ -149,6 +150,39 @@ class QualityWorkflowTests(unittest.TestCase):
         self.assertFalse(media_qc.verify(self.root, tag)["ok"])
         with self.assertRaises(ValueError):
             media_qc.verify(self.root, tag, require_current=True)
+
+    def test_template_identity_and_legacy_page_are_verified_byte_for_byte(self):
+        report = media_qc.inspect(self.root, video=self.file.name)
+        self.assertEqual(report["page_version"], 2)
+        original = {k: v for k, v in report.items() if k != "page_version"}
+        # 固定报告号下由 v4.5.0 原模板生成，避免用同一个新渲染器自证兼容。
+        frozen = media_report._bound_page(original, "a" * 64)
+        self.assertEqual(hashlib.sha256(frozen.encode()).hexdigest(),
+                         "158f8564f35dc96b614d3fda1dfca1118549ae5996fb10b1d3e5e52daae1c3ab")
+        for current, other in [(original, report), (report, original)]:
+            tag, page = self.save(current)
+            self.assertTrue(media_qc.verify(self.root, tag)["ok"])
+            exact = page.read_bytes()
+            for changed in (exact.replace(b"\n", b"\r\n"), media_report._bound_page(other, tag).encode()):
+                page.write_bytes(changed)
+                with self.assertRaisesRegex(ValueError, "回看片页"):
+                    media_qc.verify(self.root, tag)
+            page.write_bytes(exact)
+        for unknown in (True, 2.0, "2", 3):
+            with self.subTest(version=unknown), self.assertRaisesRegex(ValueError, "版本"):
+                self.save({**report, "page_version": unknown})
+
+    def test_audio_outside_video_does_not_offer_an_impossible_seek(self):
+        self.signals["findings"] = [
+            media_qc._finding("MS6", "音频", "复核", "WARN", start=a, end=b, frame=None)
+            for a, b in [(-2, -1), (-0.1, 1.0), (4.05, 4.1)]
+        ]
+        _, page = self.save(media_qc.inspect(self.root, video=self.file.name))
+        html = page.read_text(encoding="utf-8")
+        self.assertEqual(html.count("此时间在画面范围外"), 2)
+        self.assertEqual(html.count('<button data-time="'), 1)
+        self.assertIn('data-time="0.000000"', html)
+        self.assertIn("-0.100s", html)
 
     def test_html_encoding_and_report_integrity(self):
         plan = self.root / "plan.json"

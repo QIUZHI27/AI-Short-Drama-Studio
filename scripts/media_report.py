@@ -8,9 +8,11 @@ from urllib.parse import quote
 
 if __package__:
     from . import generation_trace, state_io
+    from . import studio_ui as ui
 else:
     import generation_trace
     import state_io
+    import studio_ui as ui
 
 
 def _directory(root, tag, create=False):
@@ -42,7 +44,7 @@ def load(root, tag):
 
 def save(root, report, tag):
     target = _directory(root, tag, create=True)
-    page = render(report, tag)
+    page = _bound_page(report, tag)
     if not target.exists():
         # 先在私有临时目录里完成两份文件，最终只发布完整的目录。
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -62,100 +64,183 @@ def save(root, report, tag):
 
 def verify_page(root, tag, report):
     path = generation_trace._file(_directory(root, tag), "index.html")
-    if path.stat().st_nlink != 1 or path.read_text(encoding="utf-8") != render(report, tag):
+    if path.stat().st_nlink != 1 or path.read_bytes() != _bound_page(report, tag).encode("utf-8"):
         raise ValueError("回看片页内容已变化或模板已更新，请核对本地副本")
+
+
+def _bound_page(report, tag):
+    # 模板版本跟随已绑定指纹的报告；不能仅凭页面自身的内容决定校验方式。
+    if "page_version" not in report:
+        if __package__:
+            from . import review_legacy
+        else:
+            import review_legacy
+        return review_legacy.media_page(report, tag)
+    if type(report["page_version"]) is not int or report["page_version"] != 2:
+        raise ValueError("无法识别回看片页版本")
+    return render(report, tag)
 
 
 def _jump(time, frame, text, roi=None):
     region = ",".join(str(float(n)) for n in roi) if roi else ""
-    label = f" · 帧 {int(frame)}" if frame else ""
-    return (f'<button data-time="{float(time):.6f}" data-roi="{region}">'
-            f'<b>{float(time):.3f}s{label}</b> {escape(text)}</button>')
+    label = f" · 帧 {int(frame)}" if frame is not None else ""
+    return (f'<button data-time="{float(time):.6f}" data-roi="{region}" disabled>'
+            f'{ui.icon("cue")}<b>{float(time):.3f}s{label}</b><span>{escape(text)}</span></button>')
 
 
 def render(data, tag):
-    source = data["source"]
-    signals, sem = data["signals"], data["semantics"]
+    source, signals, sem = data["source"], data["signals"], data["semantics"]
     v = signals["video"]
     path = generation_trace.relative_path(source["path"])
     src = "../../../" + quote(path, safe="/")
     title = f'{source["unit"]} / {source["shot"]} · 第 {source["attempt"]} 次' if "unit" in source else Path(path).name
     notes = []
     for f in data["findings"]:
-        name = f'{f["rule"]}  {f["msg"]}'
+        failed = f["level"] == "FAIL"
+        tone, label = ("error", "失败") if failed else ("attention", "提示")
+        name = f["msg"]
         if "start" in f:
             if "end" in f:
                 name += f' · 至 {f["end"]:.3f}s'
-            link = _jump(f["start"], f.get("frame"), name)
+            start = f["start"]
+            if start < 0 or start >= v["duration"]:
+                # 音频可以早于首帧或晚于尾帧，保留实际时间，不将它冒充成画面帧。
+                name = f'{start:.3f}s · {name}'
+                if start < 0 < f.get("end", 0):
+                    link = _jump(0, f.get("frame"), "从首帧回看 · " + name)
+                else:
+                    link = f'<h3>{escape(name)}</h3><p>此时间在画面范围外，请核对音轨。</p>'
+            else:
+                link = _jump(start, f.get("frame"), name)
         else:
-            link = escape(name)
-        notes.append(f'<li class="{f["level"]}">{link}<p>{escape(f["fix"])}</p></li>')
+            link = f'<h3>{escape(name)}</h3>'
+        notes.append(f'<li><span class="{tone}">{label} · {escape(f["rule"])}</span>'
+                     f'{link}<p>{escape(f["fix"])}</p></li>')
     if signals.get("omitted"):
         notes.append(f'<li>另有 {int(signals["omitted"])} 项因报告上限未展示，请人工复查全片。</li>')
+    if not notes:
+        notes.append('<li>未触发技术提示。请继续逐镜审片。</li>')
     status = {"not_requested": "本次未启用", "unavailable": "无法检查", "invalid": "输入无效",
               "checked": sem.get("model") or "已测量"}.get(sem["status"], "未检查")
     blocks = []
     for e in sem["evidence"]:
-        worst = e["worst"]
-        roi = e["effective_roi"]
+        worst, roi = e["worst"], e["effective_roi"]
         kind = "正例与反例的余弦差" if e["kind"] == "text" else "余弦相似度"
         buttons = "".join(_jump(s["time"], s["frame"], f'{s["score"]:+.3f}', roi) for s in e["frames"])
+        lowest = _jump(worst["time"], worst["frame"], f'最低 {worst["score"]:+.3f}', roi)
         blocks.append(f'<article><h3>{escape(e["label"])}</h3><p>{kind} · 均值 {e["mean"]:+.3f}</p>'
-                      f'{_jump(worst["time"], worst["frame"], "最低 " + format(worst["score"], "+.3f"), roi)}'
-                      f'<details><summary>查看 {len(e["frames"])} 个采样点</summary>{buttons}</details></article>')
+                      f'{lowest}<details><summary>查看 {len(e["frames"])} 个采样点</summary>{buttons}</details></article>')
     summary = data["summary"]
-    check = "检查已完成" if data["ok"] else "检查有缺项或失败"
+    check, tone = ("技术检查完成", "good") if data["ok"] else ("检查有缺项或失败", "error")
     audio = "有音轨" if signals["audio"]["present"] else "无音轨"
-    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>实片复核 · {escape(title)}</title><style>{STYLE}</style>
-<main><header>短剧工作室　/　实片复核 <span>{check} · {summary['warn']} 提示 · {summary['fail']} 失败</span></header>
-<h1>{escape(title)}</h1>
-<div class="grid"><section><div id="monitor"><video id="clip" controls preload="metadata" playsinline src="{src}"></video><div id="roi" hidden></div></div>
-<div class="meta">{v['width']} × {v['height']}　 ·　{v['frames']} 帧　 ·　{v['fps']:.3f} fps　 ·　{v['duration']:.3f}s　 ·　{audio}</div>
-<p id="cursor" role="status">点击时间定位原片。绿色框标出模型实际观察的区域。</p>
-<p>播放定位受浏览器与编码影响。精确核对以报告中的帧号、时间戳和原片为准。</p></section>
-<aside><h2>需要复查</h2><ul>{''.join(notes) or '<li>未触发技术提示。请继续逐镜审片。</li>'}</ul>
-<h2>抽样对照</h2><p>{escape(status)} · 低分只提示复查，不能据此认定穿帮。</p>
-{''.join(blocks)}</aside></div>
-<footer>报告 {tag}<br>原片 {source['sha256']}<br>仅供本地复核，未写入审片结论。</footer></main>
-<script>{SCRIPT}</script></html>"""
+    content = f"""<div class="intro"><div><h1>{escape(title)}</h1>
+    <p>{int(v['width'])} × {int(v['height'])}　·　{int(v['frames'])} 帧　·　{v['fps']:.3f} fps　·　{v['duration']:.3f}s　·　{audio}</p></div>
+    <span class="status {tone}">{ui.icon('check' if data['ok'] else 'alert')}{check}</span></div>
+    <div class="split"><section class="deck" aria-label="回看原片">
+    <div id="monitor"><video id="clip" aria-label="复核原片" controls preload="metadata" playsinline src="{src}"></video>
+    <div id="roi" hidden></div></div>
+    <div class="tools" id="transport" hidden>
+    <button id="prev">{ui.icon('prev')}上一处</button><button class="primary" id="next">下一处{ui.icon('next')}</button>
+    <button id="region" aria-pressed="true" disabled>观察框</button>{ui.speed()}</div>
+    <p id="cursor" class="feedback" role="status">按列表时间回看原片。</p>
+    <p class="hint">绿色框表示本次抽样观察区。浏览器定位可能有偏差，精确核对请用报告帧号与原片。
+    <a href="{src}">打开原片{ui.icon('open')}</a></p>
+    <noscript>请用播放器手动定位至列表时间。</noscript></section>
+    <aside><section class="panel" id="notes"><h2>需要复查</h2><ol>{''.join(notes)}</ol></section>
+    <section class="panel" id="samples"><h2>抽样对照</h2><p>{escape(status)} · 低分仅提示复查。</p>{''.join(blocks)}</section></aside></div>
+    <footer>只在本地定位，不写入审片结论。按 Shift + ← / → 切换列表中的时间点，展开可查看逐帧抽样。
+    <details><summary>核对报告与原片指纹</summary>报告 SHA-256　{escape(tag)}<br>原片 SHA-256　{escape(source['sha256'])}</details></footer>"""
+    return ui.page("实片复核", title, content, css=STYLE, script=ui.CONTROLS + SCRIPT,
+                   meta=f"{int(summary['warn'])} 提示 · {int(summary['fail'])} 失败",
+                   nav='<a href="#notes">复查项</a><a href="#samples">抽样对照</a>')
 
 
 STYLE = """
-*{box-sizing:border-box}body{margin:0;background:#101718;color:#f5f4e9;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
-main{max-width:1450px;margin:auto;padding:26px 4vw}h1{font-size:clamp(23px,3vw,36px);margin:24px 0;overflow-wrap:anywhere}
-header,footer,.meta{color:#a9bbbc;font-size:13px;letter-spacing:.04em}header{border-bottom:1px solid #344245;padding-bottom:16px}
-header span{float:right;color:#9be8c7}.grid{display:grid;grid-template-columns:1.75fr 1fr;gap:3.4vw;align-items:start}
-section{position:sticky;top:20px}#monitor{position:relative;width:fit-content;margin:auto;max-width:100%}
-video{max-height:66vh;max-width:100%;width:auto;display:block;background:#000}#roi{position:absolute;outline:2px solid #81f6ba;pointer-events:none}
-h2{font-size:19px;margin:0 0 10px}h3{margin:0;font-size:16px}p{font-size:14px;color:#adbfbd;margin:6px 0 14px}
-ul{padding:0;list-style:none;margin:0 0 25px}li,article{padding:14px 0;border-top:1px solid #344245;overflow-wrap:anywhere}
-li{color:#ffd481}.FAIL{color:#ffa99e}.meta,#cursor{margin-top:14px}#cursor{color:#93e3c3}
-button{font:inherit;color:inherit;border:1px solid #3f5151;background:#1c292a;border-radius:6px;cursor:pointer;text-align:left;padding:7px 10px;margin:0 4px 5px 0}
-button:hover,button:focus-visible,button.active{outline:1px solid #8bf2c7;background:#243e38}b{font:600 13px monospace;color:#9be8c7}
-summary{cursor:pointer;color:#b9cfca;margin:8px 0;font-size:13px}footer{margin-top:32px;border-top:1px solid #344245;padding-top:16px;overflow-wrap:anywhere}
-@media(max-width:800px){.grid{display:block}section{position:static}header span{display:block;float:none}aside{margin-top:24px}}
+#monitor{position:relative}#roi{position:absolute;border:2px solid var(--green);pointer-events:none;box-shadow:0 0 0 1px #14261e}
+ol{list-style:none;padding:0}li,article{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+li>span{font-size:13px}aside p{margin-top:6px;font-size:14px}li h3{margin-top:4px}
+#samples{margin-top:16px}button[data-time]{width:100%;justify-content:flex-start;flex-wrap:wrap;text-align:left;
+margin-top:8px;gap:4px 8px;padding:10px}button[data-time] b{font:600 14px var(--mono);color:var(--light)}
+button[data-time] span{flex:1 1 110px}li button[data-time] span{flex-basis:100%}
+button[aria-current=true]{background:var(--tint);border-color:var(--green)}
+#cursor{min-height:1.6em}#region[aria-pressed=true]:disabled{opacity:.6;background:var(--panel);border-color:var(--line);color:var(--muted)}
+@media(max-width:500px){#transport{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.speed{justify-content:center}}
+@media print{#roi{display:none}button:disabled{opacity:1}}
 """
 SCRIPT = """
-const clip=document.querySelector('#clip'), box=document.querySelector('#roi'), msg=document.querySelector('#cursor');
-let selected;
-function seek(){
-  if(!selected || !clip.readyState)return;
-  clip.pause();
-  clip.currentTime=Math.min(clip.duration,Math.max(0,Number(selected.dataset.time)));
+const clip=$('#clip'), box=$('#roi'), cursor=$('#cursor'), region=$('#region');
+const cues=$$('button[data-time]'), prev=$('#prev'), next=$('#next');
+let selected=null, waiting=false;
+function jumps(){
+  return cues.filter(b=>!b.closest('details:not([open])')).sort((a,b)=>+a.dataset.time - +b.dataset.time);
 }
+function adjacent(dir){
+  const points=jumps();
+  if(!selected)return dir>0?points[0]:null;
+  const time=+selected.dataset.time;
+  return dir>0?points.find(b=>+b.dataset.time>time):points.reverse().find(b=>+b.dataset.time<time);
+}
+function update(){prev.disabled=!adjacent(-1);next.disabled=!adjacent(1);}
+function draw(){
+  box.hidden=true;
+  if(region.disabled || region.getAttribute('aria-pressed')!=='true' || !clip.videoWidth)return;
+  const [x,y,r,d]=selected.dataset.roi.split(',').map(Number);
+  const scale=Math.min(clip.clientWidth/clip.videoWidth,clip.clientHeight/clip.videoHeight);
+  const w=clip.videoWidth*scale, h=clip.videoHeight*scale;
+  Object.assign(box.style,{left:((clip.clientWidth-w)/2+x*w)+'px',top:((clip.clientHeight-h)/2+y*h)+'px',
+                           width:((r-x)*w)+'px',height:((d-y)*h)+'px'});
+  box.hidden=false;
+}
+function clearCue(){
+  waiting=false;box.hidden=true;region.disabled=true;
+  if(selected)selected.removeAttribute('aria-current');
+}
+function failure(){
+  clearCue();
+  message(cursor,'未能定位。请核对时间、原片路径或浏览器编码支持。',true);
+}
+function seek(){
+  if(clip.error){failure();return;}
+  if(!waiting || !clip.readyState)return;
+  const time=+selected.dataset.time;
+  if(!Number.isFinite(time) || time<0 || time>=clip.duration){failure();return;}
+  try{clip.currentTime=time;}catch{failure();}
+}
+function confirmCue(){
+  if(!waiting || clip.seeking || clip.readyState<2)return;
+  if(Math.abs(clip.currentTime - +selected.dataset.time)>.05){failure();return;}
+  waiting=false;selected.setAttribute('aria-current','true');
+  region.disabled=!selected.dataset.roi;
+  draw();
+  message(cursor,'已定位 · '+$('b',selected).textContent+' · '+$('span',selected).textContent);
+}
+function choose(button){
+  if(!button)return;
+  clip.pause();clearCue();selected=button;waiting=true;
+  message(cursor,'正在定位 · '+$('b',button).textContent);
+  reveal(clip,button);update();seek();
+}
+function leave(){
+  if(!selected || !selected.hasAttribute('aria-current'))return;
+  clearCue();message(cursor,'已离开抽样点。选择列表时间可重新定位。');
+}
+for(const cue of cues){
+  cue.disabled=false;
+  cue.addEventListener('click',()=>choose(cue));
+}
+for(const detail of $$('#samples details'))detail.addEventListener('toggle',update);
 clip.addEventListener('loadedmetadata',seek);
-clip.addEventListener('error',()=>msg.textContent='无法播放，请确认原片位置与浏览器编码支持。');
-document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
-  if(selected)selected.classList.remove('active');
-  selected=b;b.classList.add('active');msg.textContent='已定位　'+b.textContent;
-  box.hidden=!b.dataset.roi;
-  if(!box.hidden){
-    const [x,y,r,d]=b.dataset.roi.split(',').map(Number);
-    Object.assign(box.style,{left:x*100+'%',top:y*100+'%',width:(r-x)*100+'%',height:(d-y)*100+'%'});
-  }
-  seek();
-}));
+clip.addEventListener('seeked',confirmCue);
+clip.addEventListener('loadeddata',confirmCue);
+clip.addEventListener('seeking',leave);
+clip.addEventListener('play',()=>{if(waiting){clearCue();message(cursor,'已取消定位。');}else leave();});
+clip.addEventListener('error',failure);
+if(window.ResizeObserver)new ResizeObserver(draw).observe(clip);
+else window.addEventListener('resize',draw);
+region.onclick=()=>{region.setAttribute('aria-pressed',String(region.getAttribute('aria-pressed')!=='true'));draw();};
+speedControl([clip]);
+prev.onclick=()=>choose(adjacent(-1));next.onclick=()=>choose(adjacent(1));browse(prev,next);
+$('#transport').hidden=false;update();
+if(!cues.length)message(cursor,'本次没有可跳转的时间点，可直接播放原片。');
+if(clip.error)failure();
 """

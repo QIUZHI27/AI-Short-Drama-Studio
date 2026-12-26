@@ -171,11 +171,12 @@ def inspect(root, *, video=None, unit=None, shot=None, attempt=None, plan=None, 
         findings.extend(_semantic_findings(semantic))
     _recheck(root, source, plan_info)
     # 追踪参与出报告的实现。升级渲染或度量规则后可另存一份，原包保持不动。
-    modules = [Path(__file__), Path(media_report.__file__), Path(media_signals.__file__)]
+    modules = [Path(__file__), Path(media_report.__file__), Path(media_signals.__file__),
+               Path(__file__).with_name("studio_ui.py")]
     if requested:
         modules.append(Path(__file__).with_name("media_semantics.py"))
     rules = _digest({m.name: m.read_text(encoding="utf-8") for m in modules})
-    return _result(findings, version=1, rules_sha256=rules, source=source, plan=plan_info,
+    return _result(findings, version=1, page_version=2, rules_sha256=rules, source=source, plan=plan_info,
                    settings={"sample_count": sample_count, "require_audio": require_audio, "device": device},
                    signals=signals, semantics=semantic, human_review_required=True)
 

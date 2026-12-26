@@ -1,6 +1,7 @@
 """从 route 到用户真正打开的目录，用隔离作品验证接力，不提交生成任务。"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -368,6 +369,23 @@ class Board(FlowCase):
         self.assertIn('class="ep empty repair" id="ep-2"', page)
         self.assertEqual(page.count("待修 · 剧本结构 S3"), 1)
         self.assertIn("04_剧本/第2集/剧本.md<br>04_剧本/第3集/剧本.md", page)
+        anchor, = re.findall(r'<li id="(issue-\d+)" tabindex="-1"><b class="attention">待修 · 剧本结构 S3', page)
+        self.assertEqual(page.count(f'href="#{anchor}"'), 3)  # 首项建议和两集回链
+        self.assertTrue(all(f'href="#ep-{n}"' in page for n in (2, 3)))
+        self.assertIn('href="#episodes">取消定位', page)
+        self.assertIn('<textarea readonly', page)
+
+    def test_long_board_jumps_and_collapses_repeated_locations_without_js(self):
+        self.call("init", self.root, "--episodes", "12")
+        self.call("board", self.root, "--check", code=1)
+        page = (self.root / ".studio/board.html").read_text(encoding="utf-8")
+        self.assertNotIn("<script", page)
+        self.assertIn("跳至指定集", page)
+        self.assertIn("查看 12 个位置", page)
+        ids = re.findall(r'\bid="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(set(re.findall(r'href="#([^"]+)"', page)) <= set(ids))
+        self.assertEqual(page.count('id="ep-12"'), 1)
 
     def test_board_failure_is_visible_and_atomic_recheck_uses_current_files(self):
         shutil.copytree(studio.HERE.parent / "examples/demo-v3", self.root, ignore=shutil.ignore_patterns(".studio"))

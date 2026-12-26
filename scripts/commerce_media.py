@@ -15,10 +15,12 @@ from urllib.parse import quote
 if __package__:
     from . import dual_review, state_io
     from . import generation_trace as trace
+    from . import studio_ui as ui
 else:
     import dual_review
     import generation_trace as trace
     import state_io
+    import studio_ui as ui
 
 
 FPS, WIDTH, HEIGHT = 24, 1080, 1920
@@ -421,16 +423,17 @@ def _inspect(path, edit):
 
 
 def _page(edit, paths):
-    """逐段与整片共用同一份实际成片，避免另编码一套失去字幕和声音的分段文件。"""
+    """逐段与整片共用实际成片，保留字幕、报价与声音。"""
     esc = html.escape
-    movie = "../../成片/" + Path(paths["artifact"]).name
-    checks = " · ".join(dual_review.WHOLE_CHECKS)
+    movie = "../../成片/" + quote(Path(paths["artifact"]).name)
+    checks = "、".join(dual_review.WHOLE_CHECKS)
     cards, pictures = [], []
     images = {k: v["path"] for k, v in edit["sources"].items() if v["role"] == "image"}
     for asset_id, path in {**images, **edit["originals"]}.items():
         src = "../../../" + quote(path)
-        pictures.append(f'<figure><a href="{src}"><img loading="lazy" src="{src}" alt="商品原图"></a>'
+        pictures.append(f'<figure><a href="{src}"><img loading="lazy" src="{src}" alt="商品原图 · {esc(asset_id)}"></a>'
                         f'<figcaption>{esc(asset_id)}</figcaption></figure>')
+
     def evidence(cid):
         record = edit["evidence"].get(cid)
         if not record:
@@ -440,65 +443,184 @@ def _page(edit, paths):
         if Path(path).suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".pdf", ".txt", ".mp4", ".mov"}:
             return label + " · " + esc(path)
         return f'<a href="../../../{quote(path)}">{label}</a>'
-    for s in edit["segments"]:
+
+    for i, s in enumerate(edit["segments"], 1):
         a, z = s["output_start_frame"] / FPS, s["output_end_frame"] / FPS
         source = {"capture": "实拍", "generated": "生成", "image": "原图"}[s["source"]]
         frames = (f' · 源帧 [{s["start_frame"]}, {s["end_frame"]})' if s["start_frame"] is not None else "")
         group = f' · 证明组 {esc(s["proof_group"])}' if s["proof_group"] else ""
-        price = f'<strong>报价　{esc(s["price_text"])}</strong>' if s["price_text"] else ""
+        price = f'<p class="price">报价　<strong>{esc(s["price_text"])}</strong></p>' if s["price_text"] else ""
         src = "../../../" + quote(edit["sources"][s["asset_id"]]["path"])
-        cards.append(f"""<article>
-<button data-start="{a:.6f}" data-end="{z:.6f}">▶ 镜 {esc(s['shot_number'])}　{a:g}–{z:g} 秒</button>
-<b>{esc(s['purpose'])}</b>　{source} · <a href="{src}">{esc(s['asset_id'])}</a>{frames}{group}
-<p>{esc(s['visual'])}</p>
-<div>口播　{esc(s['spoken']) or '—'}</div><div>字幕　{esc(s['subtitle']) or '—'}</div>
-<small>主张　{' / '.join(evidence(cid) for cid in s['claim_ids']) or '—'}</small>　{price}</article>""")
-    return f"""<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>带货短片核验 · {esc(edit['sku_id'])}</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#12202b;color:#edf5f6;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}}
-main{{max-width:1130px;margin:auto;padding:24px;display:grid;gap:24px;grid-template-columns:36% 1fr}}
-aside{{position:sticky;top:18px;align-self:start}}video{{width:100%;height:68vh;display:block;background:#080d10}}
-h1,h2{{font-size:21px;margin:8px 0}}a,small,figcaption{{color:#a5dcd9}}strong{{color:#ffdf88}}
-p{{margin:.4em 0}}article,section{{background:#1c303d;border:1px solid #39505d;padding:16px;margin:0 0 12px;border-radius:12px;overflow-wrap:anywhere}}
-button{{color:#102026;background:#a5e5dd;border:0;border-radius:7px;padding:9px 12px;cursor:pointer;font:inherit;margin:8px 12px 8px 0}}
-button:focus,button:hover{{outline:3px solid #ffdf88}}figure{{display:inline-block;margin:10px 12px 0 0}}img{{height:115px;max-width:180px;object-fit:contain}}
-@media(max-width:760px){{main{{display:block;padding:12px}}aside{{background:#12202b;top:0}}video{{height:38vh}}aside small{{display:none}}}}
-</style><main><aside>
-<video id="movie" preload="metadata" playsinline controls src="{movie}"></video>
-<button id="all">▶ 播放整片</button><a href="{movie}">打开 MP4</a>
-<p><small>整片核对　{checks}</small></p></aside><div>
-<h1>商品核验　{esc(edit['sku_id'])}</h1>
-<section>对照原图检查款式、标签、数量和手部动作。连续演示要看前因后果，报价须看全限定条件。
-<p>主音轨　{esc(edit['audio_master'] or '无声片')}　·　{edit['frames']} 帧　·　{FPS} fps</p>
-<a href="../../../02_项目/commerce/product.json">商品与证据</a>　<a href="timeline.json">剪辑单</a>　<a href="layers.ass">字幕与报价</a>
-<div>{''.join(pictures)}</div></section><h2>逐段回看　{len(cards)} 镜</h2>
-{''.join(cards)}<small>内部审片，播放不代表批准。版本 {edit['render_sha256'][:16]}</small></div></main>
-<script>
-const movie=document.getElementById('movie');
-let stop=Infinity;
-function playRange(a,b){{stop=b;movie.currentTime=a;movie.play()}}
-document.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>playRange(+b.dataset.start,+b.dataset.end));
-document.getElementById('all').onclick=()=>playRange(0,Infinity);
-function checkEnd(){{
-  if(movie.currentTime>=stop){{
-    movie.pause();
-    if(stop<movie.duration) movie.currentTime=stop-0.5/{FPS};
-    stop=Infinity;
-  }}
-}}
-movie.onplay=()=>{{function tick(){{checkEnd();if(!movie.paused)requestAnimationFrame(tick)}}tick()}};
-</script></html>"""
+        claims = " / ".join(evidence(cid) for cid in s["claim_ids"])
+        cards.append(f"""<article class="panel" id="shot-{i}" data-claims="{int(bool(claims))}">
+        <div class="heading"><h3>镜 {esc(s['shot_number'])}</h3><b>{esc(s['purpose'])}</b>
+        <button data-start="{a:.6f}" data-end="{z:.6f}" disabled>
+        {ui.icon('play')}<span class="sr">播放镜 {esc(s['shot_number'])}，</span>{a:g}–{z:g} 秒</button></div>
+        <p class="source">{source} · <a href="{src}">{esc(s['asset_id'])}</a>{frames}{group}</p>
+        <p class="visual">{esc(s['visual'])}</p><dl>
+        <dt>口播</dt><dd>{esc(s['spoken']) or '—'}</dd><dt>字幕</dt><dd>{esc(s['subtitle']) or '—'}</dd>
+        <dt>主张</dt><dd>{claims or '—'}</dd></dl>{price}</article>""")
+    title = edit["sku_id"]
+    content = f"""<div class="intro"><div><h1>{esc(title)}</h1>
+    <p>{len(cards)} 镜　·　{edit['frames']/FPS:g} 秒　·　{edit['frames']} 帧　·　{FPS} fps　·　主音轨 {esc(edit['audio_master'] or '无声片')}</p></div>
+    <a class="button" href="{movie}">{ui.icon('open')}打开 MP4</a></div>
+    <div class="split"><section class="deck" aria-label="带货成片回看">
+    <video id="movie" aria-label="带货成片" preload="metadata" playsinline controls src="{movie}"></video>
+    <div class="tools" id="transport" hidden><button class="primary" id="all">{ui.icon('play')}播放整片</button>
+    <button id="prev">{ui.icon('prev')}上一镜</button><button id="next">下一镜{ui.icon('next')}</button>{ui.speed()}</div>
+    <div id="position" hidden><button id="locate">{ui.icon('list')}<span></span></button>
+    <p class="feedback" role="status" id="feedback">点选时段可单独回看。</p></div>
+    <noscript>请用播放器对照镜号和时间区间手动回看。</noscript>
+    <p class="hint">整片核对{checks}。<br>逐镜看款式、标签、数量和手部动作。连续演示核对前因后果，报价须看全限定条件。</p></section>
+    <section id="list"><h2 class="sr">审片资料与镜头</h2>
+    <details id="assets" class="panel" open><summary>商品与证据</summary>
+    <div class="refs"><a href="../../../02_项目/commerce/product.json">商品资料</a>
+    <a href="timeline.json">剪辑单</a><a href="layers.ass">字幕与报价</a></div>
+    <div class="pictures">{''.join(pictures)}</div></details>
+    <div id="shots"><h2>逐镜回看</h2><span role="status" id="matches"></span>
+    <select aria-label="筛选镜头" id="filter" hidden><option value="all">全部镜头</option>
+    <option value="price">含报价</option><option value="claims">含主张</option></select></div>
+    {''.join(cards)}<p id="empty" hidden>没有匹配的镜头，请切回全部镜头。</p></section></div>
+    <footer>内部审片 · 播放不代表批准。按 Shift + ← / → 切换筛选内的镜头。<br>剪辑版本 {esc(edit['render_sha256'][:16])}</footer>"""
+    return ui.page("带货短片核验", title, content, meta="仅供审片", css=REVIEW_CSS,
+                   nav='<a href="#assets">商品与证据</a><a href="#shots">逐镜回看</a>',
+                   script=ui.CONTROLS + REVIEW_JS.replace("__FPS__", str(FPS)))
 
 
-def _files(edit, paths):
+REVIEW_CSS = """
+@media(min-width:781px){.split{grid-template-columns:minmax(320px,.86fr) minmax(350px,1.14fr)}.deck video{height:55vh}}
+#assets{padding:10px 18px}#assets summary{font-size:16px;font-weight:600;color:var(--text)}
+.refs,.pictures,#shots,.heading,#position{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.refs a{padding:8px 0;font-size:14px}.pictures:empty{display:none}figure{width:112px;margin:8px 0}figcaption{font-size:13px}
+img{display:block;max-width:100%;height:100px;object-fit:contain;border-radius:6px}
+#shots{margin:20px 0 10px}#filter,.heading button{margin-left:auto}#matches{font-size:13px;color:var(--muted)}
+article{scroll-margin-top:16px}
+article{margin-top:12px}article[aria-current=true]{border-color:var(--green);box-shadow:inset 3px 0 var(--green)}
+article[aria-current=true] button{color:var(--light);border-color:var(--green);background:var(--tint)}
+.heading b{font-size:14px;font-weight:500;color:var(--muted)}.source{font-size:13px;margin:6px 0 10px}.visual{color:var(--text)}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin-top:14px;font-size:14px}dt{color:var(--muted)}
+.price{background:#322919;color:var(--warm);padding:8px 12px;border-radius:6px;margin-top:12px}
+#position{margin-top:12px}#position p{margin:0;flex:1 1 180px}#locate{font-size:13px}.hint{line-height:1.8}
+@media(max-width:1060px){.deck .speed{margin-left:0}.tools button{padding:8px}}
+@media(max-width:500px){#transport{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.speed{justify-content:center}.heading{gap:8px}.heading b{order:3;width:100%}.heading b:empty{display:none}}
+@media print{#position,#filter{display:none}article[hidden]{display:block!important}article{break-inside:avoid}}
+"""
+REVIEW_JS = """
+const movie=$('#movie'), shots=$$('article'), filter=$('#filter'), clock=$('#feedback');
+const prev=$('#prev'), next=$('#next'), locate=$('#locate');
+const ranges=shots.map(row=>{
+  const button=$('[data-start]',row);
+  return {row,button,start:+button.dataset.start,end:+button.dataset.end,title:$('h3',row).textContent};
+});
+let current=null, segment=null, session=0, tick=0;
+function adjacent(dir){
+  const from=ranges.indexOf(current);
+  for(let i=from+dir;i>=0&&i<ranges.length;i+=dir)if(!ranges[i].row.hidden)return ranges[i];
+}
+function update(){
+  const count=shots.filter(row=>!row.hidden).length;
+  $('#matches').textContent=count+' / '+shots.length+' 镜'+(current?.row.hidden?' · 当前镜在筛选外':'');
+  $('#empty').hidden=count!==0;
+  prev.disabled=!adjacent(-1);next.disabled=!adjacent(1);
+  locate.disabled=!current;
+  $('span',locate).textContent=current?'定位 '+current.title:'未选镜头';
+}
+function highlight(item){
+  if(current===item)return;
+  if(current)current.row.removeAttribute('aria-current');
+  current=item;
+  if(item)item.row.setAttribute('aria-current','true');
+  update();
+}
+function changeFilter(){
+  for(const row of shots)row.hidden=filter.value==='price'?!$('.price',row):filter.value==='claims'&&row.dataset.claims!=='1';
+  update();
+}
+function fail(){
+  session++;segment=null;
+  message(clock,'无法播放，请用原生控件重试或打开 MP4 检查。',true);
+}
+function track(){
+  const t=movie.currentTime;
+  if(segment && !movie.seeking && t>=segment.end-.5/__FPS__){
+    const done=segment;
+    segment=null;session++;movie.pause();
+    movie.currentTime=done.end-.5/__FPS__;
+    const id=session;
+    highlight(done);
+    movie.addEventListener('seeked',()=>{
+      if(id===session)message(clock,done.title+' 已播完 · 点时段可重播');
+    },{once:true});
+    return;
+  }
+  if(!segment && !(current && t>=current.start && t<current.end)){
+    highlight(ranges.find(item=>t>=item.start&&t<item.end)||ranges[ranges.length-1]);
+  }
+}
+function watch(){
+  cancelAnimationFrame(tick);
+  track();
+  if(!movie.paused)tick=requestAnimationFrame(watch);
+}
+async function play(item){
+  const id=++session;
+  segment=item;highlight(item||ranges[0]);
+  reveal(movie,item?.button);
+  message(clock,item?'正在定位 '+item.title:'正在打开整片');
+  try{
+    movie.currentTime=item?item.start:0;
+    await movie.play();
+    if(id===session)message(clock,item?'单镜回看 · '+item.start+'–'+item.end+' 秒':'整片回看');
+  }catch{if(id===session)fail();}
+}
+for(const item of ranges){
+  item.button.disabled=false;
+  item.button.onclick=()=>play(item);
+}
+filter.onchange=changeFilter;
+locate.onclick=()=>{
+  if(!current)return;
+  if(current.row.hidden){filter.value='all';changeFilter();}
+  current.button.focus({preventScroll:true});current.row.scrollIntoView({block:'start'});
+};
+prev.onclick=()=>play(adjacent(-1));next.onclick=()=>play(adjacent(1));
+$('#all').onclick=()=>play(null);
+movie.addEventListener('seeking',()=>{
+  if(segment&&(movie.currentTime<segment.start-.001||movie.currentTime>=segment.end)){
+    session++;segment=null;message(clock,'已移出单镜范围 · 切回整片');
+  }
+  track();
+});
+movie.addEventListener('playing',watch);
+movie.addEventListener('timeupdate',track);
+movie.addEventListener('ended',()=>{
+  // 末镜回停或用户已切镜时，旧的整片结束事件可能仍在队列里。
+  if(!movie.ended)return;
+  if(segment){track();return;}
+  session++;message(clock,'播放结束 · 可重新选择时段');
+});
+movie.addEventListener('error',fail);
+for(const id of ['#position','#filter','#transport'])$(id).hidden=false;
+speedControl([movie]);browse(prev,next);changeFilter();track();
+if(movie.error)fail();
+"""
+
+
+def _files(edit, paths, *, legacy=False):
+    render_page = _page
+    if legacy:
+        if __package__:
+            from .review_legacy import commerce_page as render_page
+        else:
+            from review_legacy import commerce_page as render_page
     return {"timeline": json.dumps(edit, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-            "layers": _layers(edit), "review": _page(edit, paths)}
+            "layers": _layers(edit), "review": render_page(edit, paths)}
 
 
-def _receipt(edit, paths, files, artifact_hash, info):
-    return {"schema_version": 1, **paths, "backend": BACKEND, "render_sha256": edit["render_sha256"],
+def _receipt(edit, paths, files, artifact_hash, info, *, legacy=False):
+    template = {} if legacy else {"page_version": 2}
+    return {"schema_version": 1, **template, **paths, "backend": BACKEND, "render_sha256": edit["render_sha256"],
             "artifact_sha256": artifact_hash, "media": info,
             **{name + "_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in files.items()}}
 
@@ -516,8 +638,9 @@ def verify(root: Path, data: dict, *, quick=False) -> dict:
     _check_output(receipt["media"], edit)
     if edit["audio_master"]:
         _check(-60 < receipt["media"]["audio"]["peak_db"] <= 0, "主音轨收据峰值无效")
-    files = _files(edit, paths)
-    expected = _receipt(edit, paths, files, _hash(root, paths["artifact"]), receipt["media"])
+    legacy = "page_version" not in receipt
+    files = _files(edit, paths, legacy=legacy)
+    expected = _receipt(edit, paths, files, _hash(root, paths["artifact"]), receipt["media"], legacy=legacy)
     _check(_digest(receipt) == _digest(expected), "剪辑、成片或合成收据发生变化")
     for name in files:
         _check(_hash(root, paths[name]) == expected[name + "_sha256"], "审片页、剪辑单或字幕发生变化")

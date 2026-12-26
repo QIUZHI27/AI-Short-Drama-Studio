@@ -182,6 +182,7 @@ class EditTests(unittest.TestCase):
                 patch.object(media, "_encode", side_effect=encode) as render, \
                 patch.object(media, "_inspect", return_value={"video": _video(), "audio": _sound()}):
             out = media.render(self.root, self.data, True)
+            self.assertEqual(out["page_version"], 2)
             self.assertTrue(media.render(self.root, self.data, True)["reused"])
             render.assert_called_once()
             self.assertEqual(media.verify(self.root, self.data)["receipt_sha256"], out["receipt_sha256"])
@@ -194,6 +195,36 @@ class EditTests(unittest.TestCase):
             path.write_bytes(original)
         self.data["rows"][0]["subtitle"] = "替换"
         with self.assertRaises(ValueError):
+            media.verify(self.root, self.data, quick=True)
+
+    def test_old_receipt_is_reusable_but_never_accepts_a_replaced_page(self):
+        edit = media.edit_list(self.root, self.data)
+        paths = media._paths(self.data["render_sha256"])
+        old = media._files(edit, paths, legacy=True)
+        # 此摘要取自 v4.5.0 原版在同一剪辑单上的输出。
+        self.assertEqual(hashlib.sha256(old["review"].encode()).hexdigest(),
+                         "f6505097e6b8928ea023e4b765a6b9d1c2965fd3a0e2b6b64a0b2993d0a68256")
+        for key in paths:
+            (self.root / paths[key]).parent.mkdir(parents=True, exist_ok=True)
+        for key, text in old.items():
+            (self.root / paths[key]).write_bytes(text.encode())
+        (self.root / paths["artifact"]).write_bytes(b"fixture")
+        info = {"video": _video(), "audio": _sound()}
+        receipt = media._receipt(edit, paths, old, hashlib.sha256(b"fixture").hexdigest(), info, legacy=True)
+        self.assertNotIn("page_version", receipt)
+        meta = self.root / paths["receipt"]
+        meta.write_text(json.dumps(receipt), encoding="utf-8")
+        with patch.object(media, "_probe", side_effect=_fake_probe), patch.object(media, "_inspect", return_value=info):
+            self.assertTrue(media.render(self.root, self.data, True)["reused"])
+        page = self.root / paths["review"]
+        self.assertEqual(page.read_bytes(), old["review"].encode())
+        for replacement in (old["review"] + " ", media._page(edit, paths)):
+            page.write_bytes(replacement.encode())
+            with self.assertRaisesRegex(ValueError, "审片页"):
+                media.verify(self.root, self.data, quick=True)
+        page.write_bytes(old["review"].encode())
+        meta.write_text(json.dumps({**receipt, "page_version": 9}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "收据"):
             media.verify(self.root, self.data, quick=True)
 
     def test_refuse_orphan_and_preserve_old_movie(self):
