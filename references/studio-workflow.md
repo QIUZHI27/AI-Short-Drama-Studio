@@ -26,62 +26,66 @@
 
 | # | 阶段 | 产物 | 门禁 | 旧称谓 |
 |---|---|---|---|---|
-| 01 | 概念锚定 | `01_story/synopsis.md` | 三路径模板齐；一句话故事可复述 | 新增 |
-| 02 | 角色圣经 | `01_story/characters.md` | 三维表齐；声音可辨测试 | 新增 |
-| 03 | 世界观（可选） | `01_story/worldbuilding.md` | 规则四问；知识层级表 | 新增 |
-| 04 | 分场大纲 | `01_story/第N集/treatment.md` | 逐场四问；六个审计标签 | 新增 |
-| 05 | 剧本融合 | `02_script/第N集/剧本.md` | `check_script.py` 无错误 | 剧本台 |
-| 06 | 资产与场景板 | `03_assets/`、`场景板/` | `check_refs.py` 无断链 | 角色与场景台 |
-| 07 | 表演层（可选） | `04_performance/第N集/acting-vNN.md` | 五支柱自检 | 新增 |
-| 08 | 分镜与提示词 | `05_shots/第N集/`、`06_prompts/第N集/` | `validate_storyboard.py` PASS；`lint_prompt.py` | 分镜台 |
-| 09 | 出片与台账 | `05_shots/第N集/视频段/*.mp4` | `manifest.py verify` 同源；重生率 ≤10% | 出片台 |
-| 10 | 后期与发布 | `05_shots/第N集/成片/*.mp4`、发布包 | `qa_batch.py`；视觉验收真看 | 后期台 |
+| 01 | 概念锚定 | `03_故事/synopsis.md` | 三路径模板齐；一句话故事可复述 | 新增 |
+| 02 | 角色圣经 | `03_故事/characters.md` | 三维表齐；声音可辨测试 | 新增 |
+| 03 | 世界观（可选） | `03_故事/worldbuilding.md` | 规则四问；知识层级表 | 新增 |
+| 04 | 分场大纲 | `03_故事/第N集/treatment.md` | 逐场四问；六个审计标签 | 新增 |
+| 05 | 剧本融合 | `04_剧本/第N集/剧本.md` | `check_script.py` 无错误 | 剧本台 |
+| 06 | 资产与场景板 | `05_资产/`、`09_场景板/` | `check_refs.py` 无断链 | 角色与场景台 |
+| 07 | 表演层（可选） | `06_表演/第N集/acting-vNN.md` | 五支柱自检 | 新增 |
+| 08 | 分镜与提示词 | `07_分镜/第N集/`、`08_提示词/第N集/` | `validate_storyboard.py` PASS；`lint_prompt.py` | 分镜台 |
+| 09 | 出片与台账 | `07_分镜/第N集/视频段/*.mp4` | `manifest.py verify` 同源；重生率 ≤10% | 出片台 |
+| 10 | 后期与发布 | `07_分镜/第N集/成片/*.mp4`、发布包 | `qa_batch.py`；视觉验收真看 | 后期台 |
 
-进度只认产物：`studio.py status` 扫盘得出，人不填进度字段。
+**从上次停下的地方继续**。用 `status --brief` 看推荐集、下一步和文件位置。默认优先接续已开工且没有成片的集，同类按集号排序。用户点名集数时优先按指定集查看。项目有待回执、未核销或异常记录时，先按提示查账，避免重复提交。
 
 ```bash
-python scripts/studio.py init <项目目录> --title "剧名" --episodes 3
-python scripts/studio.py status <项目目录>          # 十段进度 + 当前焦点段 + 改稿提示
-python scripts/studio.py status <项目目录> --json   # 机读
-python scripts/studio.py check  <项目目录>          # 串起剧本/分镜/引用/清单/场景板/提示词稿机检
-python scripts/studio.py board  <项目目录>          # 出单文件 HTML 看板（默认 .studio/board.html）
+python scripts/studio.py init "作品目录" --title "剧名" --episodes 3
+python scripts/studio.py status "作品目录" --brief
+python scripts/studio.py status "作品目录" --episode 2
+python scripts/studio.py check "作品目录" --episode 2 --brief
+python scripts/studio.py board "作品目录" --check
 ```
 
-看板是只读视图：所有状态由扫盘算出，界面上不能改，写操作一律回 CLI。这样「进度只认产物」这条纪律才不会被绕开。视觉规范留档在 `docs/design-specs/studio-board.md`。
+**只查一集**。`check --episode 2` 检查该集剧本、分镜、提示词与清单，保留共用素材、场景板、连续性和生成回执检查。因此也可能提示另一集的断链。`--brief` 省略通过项，先列要修的文件。去掉它可看每条诊断。修完用输出的复查命令验证。
+
+**交接给同事**。打开 `.studio/board.html`，用“制作中”“待开工”“已有成片”筛选。看板只读，默认仅统计已有文件。`--check` 会在生成时检查，失败仍写出看板并退出 1。修订后重新生成。定稿前实审并登记，跑 `python scripts/studio.py board "作品目录" --require-review` 核对全项目，不能用单集检查代替。
 
 ## 三、数据契约
 
 ```
 <项目>/
 ├── studio.json                 配置：form / title / aspect / model / episodes / layout
-├── 00_project/
+├── 02_项目文档/
 │   ├── brief.md                项目常量：受众、平台、时长、类型、视觉方向、预算、禁项
 │   ├── project-status.md       变量：运行模式、目标阶段、权威输入、已确认文件、可能过期下游
 │   ├── routing.md              本轮路由：当前阶段、唯一输出、允许读取、方法来源
 │   └── history/                修订留档（旧版移入，不删除）
-├── 00_inbox/                   用户上传资料登记
-├── 01_story/
+├── 01_原始素材投放区/                   用户上传资料登记
+├── 03_故事/
 │   ├── synopsis.md             01 概念
 │   ├── characters.md           02 角色
 │   ├── worldbuilding.md        03 世界观（可选）
 │   └── 第N集/treatment.md      04 分场
-├── 02_script/第N集/剧本.md      05 剧本融合
-├── 03_assets/                  06 资产：根级全剧共用
-├── 04_performance/第N集/       07 acting-vNN.md
-├── 05_shots/第N集/
+├── 04_剧本/第N集/剧本.md      05 剧本融合
+├── 05_资产/                  06 资产：根级全剧共用
+├── 06_表演/第N集/       07 acting-vNN.md
+├── 07_分镜/第N集/
 │   ├── sb.json                 08 分镜 JSON
 │   ├── grid01.png              08 定稿关键帧 = 该镜首帧
 │   ├── _manifest.json          09 每段视频的提示词版本与场景 state
 │   ├── 视频段/段01.mp4 …       09 出片产物
 │   ├── 成片/第N集_成片.mp4      10 后期产物
 │   └── 尾帧.md                 集间衔接用
-├── 06_prompts/第N集/           08 成品提示词 cinedance-vNN.md
-└── 场景板/                     场景单数据（跨集共用）
+├── 08_提示词/第N集/           08 成品提示词 cinedance-vNN.md
+├── 09_场景板/                  场景单数据（跨集共用）
+├── 10_发布/                    封面与发布资料
+└── 11_云端AI key/              本机配置目录，不随作品分享
 ```
 
-`studio.json` 只存手填项，进度一律扫盘。三份控制文件里**不写故事内容**——它们是控制面，创作产物在 01-06 各目录。
+`studio.json` 只存手填项，进度一律扫盘。三份控制文件里**不写故事内容**——它们是控制面，短剧稿件与资产在 03–10 目录。
 
-**旧布局兼容**：v2 项目（根下 `第X集/{剧本.md,分镜/,成片/}` + `素材/`）不迁移，`studio.py` 按 `studio.json` 的 schema/layout 与磁盘特征自动识别为 v2 布局，上游四段与表演层显示「可跳过」。
+**旧布局兼容**。英文目录如 `02_script/`、`05_shots/` 和 v2 的 `第X集/{剧本.md,分镜/,成片/}`、`素材/` 仍按原路径读取。重复建档遇到旧布局时，保留现有目录并给出接续建议。
 
 ## 四、改稿回流规则
 
@@ -98,7 +102,7 @@ python scripts/studio.py board  <项目目录>          # 出单文件 HTML 看�
 | 09 出片（单段重拍） | 10 重剪该段 | 其余段 |
 | 10 后期 | 无 | 全部上游 |
 
-`studio.py status` 会自动比对文件时间，给出三类提示：上游创作段晚于剧本、资产晚于成片、分镜晚于视频段。看到提示就按上表回流，不要跳过回流直接交付。
+`studio.py status` 按集比较上游稿件、剧本、分镜、视频段和成片的时间，共用资产可能影响多集。时间只提示复核，复制文件也会改变时间。按实际改动查清影响面，保留未受影响的内容。
 
 ## 五、三路线在十段里的落位
 
@@ -107,24 +111,24 @@ python scripts/studio.py board  <项目目录>          # 出单文件 HTML 看�
 | 路线 A 分镜智能体 | 08 段技法一：有完整剧本，产出工程级分镜表（镜号/时长/转场/声音设计） |
 | 路线 B 宫格分镜直生 | 08 段技法二：只有梗概，产出宫格 JSON 与宫格图，一张图直生 |
 | 路线 C 人脸审核规避 | 06 段技法：资产被拦时的五种规避法，在进入 08 之前解决 |
-| 多集工作流 | 项目层：`第N集/` 子目录摊销在 01/02/04/05/06 内 |
+| 多集工作流 | 项目层：`第N集/` 分布在 03、04、06、07、08 目录 |
 
 ## 六、另一种形态：短视频
 
-本技能有两种形态，共用同一套十段骨架与七目录契约：
+短剧与短视频共用十段视图，分别使用不同目录。第三种形态复刻按[七步流程](stage-router.md#复刻七步formreplica)识别，由外部技能执行。
 
 |  | 短剧形态（默认） | 短视频形态 |
 |---|---|---|
 | 建项目 | `studio.py init <目录>` | `studio.py init <目录> --form short --target 60` |
 | 推进单位 | 每集一个目录 | 整个项目一条 |
-| 脚本 | `02_script/第N集/剧本.md` | `02_script/脚本.md` |
+| 脚本 | `04_剧本/第N集/剧本.md` | `03_脚本/脚本.md` |
 | 末段 | 后期与发布（拼接、配音、成片） | 发布台（成片 + 发布包） |
 | 上游四段 | 建议走完 | 01/04 可选，02/03 更可选 |
-| 特有机检 | 引用核对、场景 state 同源 | 口播时长预算、钩子位置、发布包完整 |
+| 特有机检 | 引用核对、场景 state 同源 | 口播时长预算、钩子位置。普通短片的发布包只统计文件，内容需人工核对 |
 
 短视频形态的完整工艺（时长预算反推、三档节奏、Hook 六分类、追问失效防御、发布包四件）见 `references/short-video-studio.md`。
 
-判形态的口径：**一次交付一条、总时长 ≤60 秒、以抓停和发布为导向** → 短片形态；**多集、有角色延续、有集间衔接** → 短剧形态。两者目录兼容，短片起手后续扩成系列短剧不用搬家。
+一次交付一条、总时长 ≤60 秒、以抓停和发布为导向，选短视频。多集叙事、角色延续，选短剧。短片扩成系列时另建短剧目录，保留原片工程。带货短片先核对 `02_项目/commerce/product.json` 和 `plan.json`，发布包核对与对外发布授权分开。
 
 ## 七、通用机制（两种形态共用）
 
@@ -146,30 +150,30 @@ python scripts/studio.py board  <项目目录>          # 出单文件 HTML 看�
 ## 八、单集推进示例
 
 ```bash
-# 0. 建项目（七目录 + 三份控制文件）
+# 0. 新建短剧和三份控制文件
 python scripts/studio.py init "SD-001_剧名" --episodes 3 --title "剧名"
 
 # 1. 01 概念 / 02 角色 / 04 分场（03 可选）
-#    → 01_story/synopsis.md · characters.md · 第1集/treatment.md
+#    → 03_故事/synopsis.md · characters.md · 第1集/treatment.md
 
-# 2. 05 剧本融合：写 02_script/第1集/剧本.md，出 @引用名清单
-python scripts/check_script.py "SD-001_剧名/02_script/第1集/剧本.md"
+# 2. 05 剧本融合：写 04_剧本/第1集/剧本.md，出 @引用名清单
+python scripts/check_script.py "SD-001_剧名/04_剧本/第1集/剧本.md"
 
-# 3. 06 资产：按清单出 03_assets/，场景建场景板
+# 3. 06 资产：按清单出 05_资产/，场景建场景板
 python scripts/check_refs.py "SD-001_剧名"
 
-# 4. 07 表演（可选）→ 04_performance/第1集/acting-v01.md
+# 4. 07 表演（可选）→ 06_表演/第1集/acting-v01.md
 
-# 5. 08 分镜与提示词：写 05_shots/第1集/sb.json 与 06_prompts/第1集/
-python scripts/validate_storyboard.py "SD-001_剧名/05_shots/第1集/sb.json"
-python scripts/lint_prompt.py --text "SD-001_剧名/06_prompts/第1集/cinedance-v01.md" --line general
+# 5. 08 分镜与提示词：写 07_分镜/第1集/sb.json 与 08_提示词/第1集/
+python scripts/validate_storyboard.py "SD-001_剧名/07_分镜/第1集/sb.json"
+python scripts/lint_prompt.py --text "SD-001_剧名/08_提示词/第1集/cinedance-v01.md" --line general
 
 # 6. 09 出片：逐镜出视频，记清单，核对同源
-python scripts/manifest.py init "SD-001_剧名/05_shots/第1集" --batch ep1 --script-version v1
-python scripts/manifest.py verify "SD-001_剧名/05_shots/第1集"
+python scripts/manifest.py init "SD-001_剧名/07_分镜/第1集/视频段" --batch ep1 --script-version v1
+python scripts/manifest.py verify "SD-001_剧名/07_分镜/第1集/视频段"
 
 # 7. 10 后期：拼接、配音、接缝量化、验收
-python scripts/qa_batch.py "SD-001_剧名/05_shots/第1集/成片"
+python scripts/qa_batch.py "SD-001_剧名/07_分镜/第1集/视频段"
 
 # 随时看进度
 python scripts/studio.py status "SD-001_剧名"

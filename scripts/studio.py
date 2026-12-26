@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""短剧工作室总控（ai-short-drama-studio 技能 v3.0.0）。
+"""短剧工作室总控（ai-short-drama-studio）。
 
 十段弹性路由：01 概念 → 02 角色 → 03 世界观 → 04 分场 → 05 剧本融合
 → 06 资产 → 07 表演 → 08 分镜提示词 → 09 出片 → 10 后期发布。
@@ -8,11 +8,12 @@
 只把下游标为可能过期，不自动重写。
 
 用法:
-    python studio.py init <项目目录> [--title 标题] [--episodes N] [--aspect 9:16] [--model seedance-2.5]
-    python studio.py status <项目目录> [--json] [--impact @素材名]
-    python studio.py check <项目目录> [--jobs 1..8] [--incremental] [--require-review] [--json]
-    python studio.py board <项目目录> [--out 看板.html]
-    python studio.py selftest
+    python scripts/studio.py route "用户原话" [--root 作品目录]
+    python scripts/studio.py init <作品目录> [--title 标题] [--episodes N] [--form short --target 30]
+    python scripts/studio.py status <作品目录> [--brief] [--episode N | --impact @素材名] [--json]
+    python scripts/studio.py check <作品目录> [--brief] [--episode N | --require-review] [--json]
+    python scripts/studio.py board <作品目录> [--check] [--require-review] [--out 看板.html]
+    python scripts/studio.py selftest
 
 项目结构（新七目录用中文名；旧英文名与旧多集目录仍可读）:
     <项目>/
@@ -50,9 +51,12 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .state_io import file_revision, strict_json, write_json
+    from . import studio_board, studio_guide
+    from .state_io import atomic_writer, file_revision, strict_json, write_json
 else:
-    from state_io import file_revision, strict_json, write_json
+    import studio_board
+    import studio_guide
+    from state_io import atomic_writer, file_revision, strict_json, write_json
 
 HERE = Path(__file__).resolve().parent
 STUDIO_NAME = "studio.json"
@@ -270,7 +274,7 @@ def layout_paths(root: Path, cfg=None):
         names = resolve_layout(root, cfg)
         return {k: root / v for k, v in names.items()}
     return {"inbox": root / "01_原始素材投放区",
-            "project": root / "02_项目文档" if (root / "02_项目文档").is_dir() else root / "02_项目文档",
+            "project": root / "02_项目文档",
             "assets": root / LAYOUT_V2["assets"],
             "plates": root / LAYOUT_V2["plates"]}
 
@@ -504,24 +508,13 @@ def final_videos(shots: Path):
     return []
 
 
-def newest(dirs):
-    ts = []
-    for d in dirs:
-        if d.is_dir():
-            ts += [p.stat().st_mtime for p in d.rglob("*") if p.is_file()]
-    return max(ts) if ts else None
-
-
-def oldest(dirs):
-    ts = []
-    for d in dirs:
-        if d.is_dir():
-            ts += [p.stat().st_mtime for p in d.rglob("*") if p.is_file()]
-    return min(ts) if ts else None
+def _times(files):
+    # 秒级快照。忽略解压后异常的纪元时间，不从相同显示时间推断先后。
+    return [t for p in files if (t := int(p.stat().st_mtime)) > 946684800]
 
 
 def fmt_time(ts):
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def publish_files(root: Path, cfg=None):
@@ -576,6 +569,61 @@ def detect_replica(root: Path):
     return (root / "project.json").is_file() or (root / REPLICA_DIRS["cuts"]).is_dir()
 
 
+def _replica_cuts(root, cuts_dir, manifest):
+    """相对路径只按作品、清单和切片目录解析，清单损坏时不能靠目录里的旧片补齐。"""
+    if not manifest.is_file():
+        return [p.stem for p in cuts_dir.glob("*.mp4") if p.is_file() and p.name != "source24.mp4"
+                and not p.name.endswith(".part.mp4")]
+    data = strict_json(manifest.read_text(encoding="utf-8-sig"))
+    rows = data.get("segments") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("没有切片清单")
+    files = {}
+    for row in rows:
+        name = row.get("path") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name:
+            raise ValueError("切片路径无效")
+        path = next((p for d in (root, manifest.parent, cuts_dir) if (p := d / name).is_file()), None)
+        if not path or path.name == "source24.mp4" or path.resolve() in files:
+            raise ValueError("切片缺失或重复")
+        label = row.get("label") or path.stem
+        if not isinstance(label, str) or label in files.values():
+            raise ValueError("切片编号无效或重复")
+        files[path.resolve()] = label
+    return list(files.values())
+
+
+def _second_pass(folder):
+    """有云端批次指针时只认当批次的当前输出，不能把旧版、临时片和重试计成新段。"""
+    pointer = folder / "当前批次.json"
+    if pointer.is_file():
+        current = strict_json(pointer.read_text(encoding="utf-8-sig"))
+        batch_id = current.get("batch_id") if isinstance(current, dict) else None
+        if not isinstance(batch_id, str) or not re.fullmatch("[a-f0-9]{64}", batch_id):
+            raise ValueError("当前批次无效")
+        batch_dir = folder / "批次" / batch_id[:20]
+        data = strict_json((batch_dir / "batch.json").read_text(encoding="utf-8-sig"))
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, dict) or not jobs or not all(isinstance(job, dict) for job in jobs.values()):
+            raise ValueError("任务记录缺失")
+        labels = set()
+        for label, job in jobs.items():
+            if job.get("status") != "complete" or not isinstance(job.get("output"), str):
+                continue
+            name = Path(job["output"]).name
+            if re.fullmatch(re.escape(label) + r"\.v\d+\.mp4", name) and (batch_dir / "片段" / name).is_file():
+                labels.add(label)
+        final = batch_dir / "二采成片.mp4"
+        return labels, final, bool(data.get("final")) and final.is_file() and len(labels) == len(jobs)
+    # 现有本地形态与旧云端形态。多个目录中的同名片段只计一次。
+    locations = [folder, folder / "批次"]
+    location = next((d for d in locations if (d / "二采成片.mp4").is_file()), folder)
+    final = location / "二采成片.mp4"
+    labels = {re.sub(r"\.v\d+$", "", p.stem) for d in (*locations, *(d / "片段" for d in locations))
+              for p in d.glob("*.mp4") if p.is_file() and p.name != final.name and not p.name.endswith(".part.mp4")}
+    return labels, final, final.is_file()
+
+
 def collect_replica(root: Path):
     """复刻形态的进度采集：七步各判存在性，不读执行器内部状态。
 
@@ -584,81 +632,72 @@ def collect_replica(root: Path):
     """
     proj = root / "project.json"
     meta = {}
+    warnings = []
     if proj.is_file():
         try:
-            meta = json.loads(proj.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            meta = strict_json(proj.read_text(encoding="utf-8-sig"))
+            if not isinstance(meta, dict) or not isinstance(meta.get("source_info", {}), dict):
+                raise TypeError("复刻项目记录结构异常")
+        except (TypeError, ValueError, OSError, RecursionError):
             meta = {}
+            warnings.append("project.json 无法读取，先核对复刻工程记录，审核状态暂不采信。")
 
     # 步骤产物判定
     cuts_dir = root / REPLICA_DIRS["cuts"]
     # 切段清单以 cuts.json 为准（2026-12-06 实测修）：切镜工具会在 01_切片/ 同时留下
     # source24.mp4（24fps 规范化中间片）与 *.npy 分析文件，直接 glob("*.mp4") 会把
     # 中间片算成一段（实测出现「2 段」但只切出 1 段）。
-    cut_files = []
     cuts_json = root / "分析" / "剪切" / "cuts.json"
     if not cuts_json.is_file():
         cuts_json = cuts_dir / "cuts.json"
-    if cuts_json.is_file():
-        try:
-            cut_files = [Path(s["path"]) for s in
-                         (json.loads(cuts_json.read_text(encoding="utf-8")).get("segments") or [])
-                         if s.get("path") and Path(s["path"]).is_file()]
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError, KeyError):
-            cut_files = []
-    if not cut_files and cuts_dir.is_dir():
-        # 无 cuts.json 时退回扫 *.mp4，但仍排除规范化中间片
-        cut_files = [p for p in cuts_dir.glob("*.mp4") if p.name != "source24.mp4"]
+    try:
+        cut_files = _replica_cuts(root, cuts_dir, cuts_json)
+    except (ValueError, OSError, RecursionError):
+        cut_files = []
+        warnings.append("cuts.json 无效或片段缺失、重复，先核对切片清单。")
     cuts_ok = meta.get("cuts_reviewed") is True
 
     pr_dir = root / REPLICA_DIRS["prompts"]
-    pr_files = [p for p in pr_dir.glob("*.txt")] if pr_dir.is_dir() else []
+    pr_files = {p.stem for p in pr_dir.glob("*.txt") if p.is_file()} & set(cut_files)
 
     p1_dir = root / REPLICA_DIRS["pass1"]
-    p1_files = [p for p in p1_dir.glob("*.mp4")] if p1_dir.is_dir() else []
+    p1_files = {p.stem for p in p1_dir.glob("*.mp4") if p.is_file()} & set(cut_files)
 
     rev_dir = root / REPLICA_DIRS["review"]
     asm1 = rev_dir / "一采成片.mp4"
     dual = rev_dir / "双轨审核.html"
 
     p2_dir = root / REPLICA_DIRS["pass2"]
-    # 二采成片两个合法位置（2026-12-06 实测修）：
-    #   ① 06_二采/二采成片.mp4        ← swap_project.py stage2-local --assemble-only 的真实产出
-    #   ② 06_二采/批次/二采成片.mp4   ← 旧文档口径 / 云端二采 stage2-run 的产出
-    # 原实现只认 ②，本地二采做完后第 7 步永远判「待做」（实测复现）。
-    asm2_cands = [p2_dir / "二采成片.mp4", p2_dir / "批次" / "二采成片.mp4"]
-    asm2 = next((p for p in asm2_cands if p.is_file()), asm2_cands[0])
-    # 只数逐段产物，排除接缝成片（2026-12-06 实测：rglob 会把成片算成一段）。
-    # 二采片段实际落在 06_二采/片段/N.mp4（stage2-local 的产出位置），
-    # 也可能直接落 06_二采/N.mp4；两处都收，但不收成片本身。
-    p2_files = []
-    if p2_dir.is_dir():
-        p2_files = [p for p in p2_dir.rglob("*.mp4")
-                    if p.is_file() and p.name != "二采成片.mp4"]
+    try:
+        p2_files, asm2, assembled = _second_pass(p2_dir)
+        p2_files.intersection_update(cut_files)
+    except (ValueError, OSError, RecursionError):
+        p2_files, asm2, assembled = set(), p2_dir / "二采成片.mp4", False
+        warnings.append("当前批次.json 或对应的 batch.json 无法读取，暂不统计旧批次。")
 
     steps = [
         {"key": "cuts", "name": "切镜", "done": bool(cut_files) and cuts_ok,
          "detail": f"{len(cut_files)} 片" + ("" if cuts_ok else "（未审）")},
-        {"key": "prompts", "name": "提示词", "done": len(pr_files) >= len(cut_files) and bool(pr_files),
+        {"key": "prompts", "name": "提示词", "done": bool(cut_files) and len(pr_files) >= len(cut_files),
          "detail": f"{len(pr_files)}/{len(cut_files)} 份"},
-        {"key": "pass1", "name": "一采", "done": len(p1_files) >= len(cut_files) and bool(p1_files),
+        {"key": "pass1", "name": "一采", "done": bool(cut_files) and len(p1_files) >= len(cut_files),
          "detail": f"{len(p1_files)}/{len(cut_files)} 段"},
         {"key": "assemble1", "name": "一采接缝", "done": asm1.is_file(),
          "detail": asm1.name if asm1.is_file() else "未接缝"},
         {"key": "dualtrack", "name": "双轨审核", "done": dual.is_file() and meta.get("status") in
          ("stage1_approved", "stage2_running", "stage2_done", "delivered"),
          "detail": f"状态 {meta.get('status') or '未知'}"},
-        {"key": "pass2", "name": "二采", "done": bool(p2_files),
-         "detail": f"{len(p2_files)} 段"},
-        {"key": "assemble2", "name": "二采接缝", "done": asm2.is_file(),
-         "detail": asm2.name if asm2.is_file() else "未接缝"},
+        {"key": "pass2", "name": "二采", "done": bool(cut_files) and len(p2_files) >= len(cut_files),
+         "detail": f"{len(p2_files)}/{len(cut_files)} 段"},
+        {"key": "assemble2", "name": "二采接缝", "done": assembled,
+         "detail": asm2.name if assembled else "未接缝"},
     ]
     done_n = sum(1 for s in steps if s["done"])
     nxt = next((s for s in steps if not s["done"]), None)
-    return {
+    info = {
         "form": "replica",
         "project": str(root),
-        "title": meta.get("id", root.name)[:8] if meta.get("id") else root.name,
+        "title": str(meta["id"])[:8] if meta.get("id") else root.name,
         "source": meta.get("source", ""),
         "status": meta.get("status", ""),
         "steps": steps,
@@ -667,7 +706,19 @@ def collect_replica(root: Path):
         "next": nxt,
         "segments": len(cut_files),
         "has_audio": bool(meta.get("source_info", {}).get("has_audio")),
+        "warnings": warnings,
     }
+    targets = {key: path for key, _, path, _ in REPLICA_STEPS}
+    preview = next((cuts_dir / name for name in ("片段预览.html", "切片审核.html")
+                    if (cuts_dir / name).is_file()), cuts_dir)
+    targets.update(cuts=preview.relative_to(root).as_posix(),
+                   assemble2=asm2.relative_to(root).as_posix(), delivery=asm2.relative_to(root).as_posix())
+    info["guide"] = studio_guide.replica_guide(info, targets)
+    if warnings:
+        broken = {"project.json": "project.json", "cuts.json": cuts_json.relative_to(root).as_posix(),
+                  "当前批次.json": "06_二采/当前批次.json"}[warnings[0].split()[0]]
+        info["guide"].update(kind="repair", title="先核对复刻记录", reason=warnings[0], target=broken)
+    return info
 
 
 def detect_form_by_dirs(root: Path):
@@ -700,9 +751,16 @@ def collect(root: Path):
     if form == "drama" and cfg_episodes < len(eps):
         cfg["episodes"] = len(eps)
 
-    per = []
+    per, artifacts = [], []
+    legacy = detect_layout(root, cfg) == "v2"
+    paths.setdefault("publish", root / ("10_发布" if (root / "10_发布").is_dir() else "发布"))
     for u in us:
         sbd = u["sbd"]
+        segs = video_segments(sbd)
+        finals = final_videos(sbd)
+        if not finals and form == "drama" and legacy:
+            finals = final_videos(u["dir"])
+        artifacts.append((segs, finals))
         per.append({
             "label": u["label"],
             "num": u["num"],
@@ -716,8 +774,10 @@ def collect(root: Path):
             "storyboard": [str(p.relative_to(root)) for p in (
                 storyboard_jsons(sbd) if form == "drama" else short_storyboard_root(root, cfg))],
             "plates": [str(p.relative_to(root)) for p in list_files(sbd, IMAGE_EXTS)],
-            "segments": len(video_segments(sbd)),
-            "final": len(final_videos(sbd)),
+            "segments": len(segs),
+            "segment_dir": segs[0].parent.relative_to(root).as_posix() if segs else "",
+            "final": len(finals),
+            "final_dir": finals[0].parent.relative_to(root).as_posix() if finals else "",
         })
 
     asset_dir = paths["assets"]
@@ -732,12 +792,14 @@ def collect(root: Path):
     # ---- 01-04 创作段 ----
     # 短视频形态默认不强制（单条不需要正式分场与角色圣经）；写了就算数。
     optional = form == "short"
+    shared_docs = []
     for key, word in (("concept", "概念锚定"), ("characters", "角色圣经")):
         f = stage_docs(root, cfg, key)
         if f is None:
             stages.append(stage(key, 0, 1, "v2 布局无此段（上游在 onlyshot-drama）",
                                 names, status="skip"))
         elif doc_ready(f):
+            shared_docs.append(f)
             stages.append(stage(key, 1, 1, f"{f.relative_to(root)} 已就位", names))
         elif optional:
             stages.append(stage(key, 0, 1, f"短视频形态可选（{f.relative_to(root)}）",
@@ -749,6 +811,7 @@ def collect(root: Path):
     if fw is None:
         stages.append(stage("world", 0, 1, "v2 布局无此段（可选）", names, status="skip"))
     elif doc_ready(fw):
+        shared_docs.append(fw)
         stages.append(stage("world", 1, 1, f"{fw.relative_to(root)} 已就位", names))
     else:
         # 世界观始终可选：现实题材可跳过，不阻塞下游
@@ -813,7 +876,8 @@ def collect(root: Path):
     seg_total = sum(x["segments"] for x in per)
     vid_done = sum(1 for x in per if x["segments"] > 0)
     # 账本视图：有 _ledger.json 时按审核状态细分，而不是只数文件（2026-12-06）
-    ledger_bits = ledger_overview(root, us)
+    warnings = []
+    ledger_bits = ledger_overview(root, us, warnings)
     if form == "short" and not seg_total:
         # 单条形态常直接把逐镜片段放 成片/；出片台与发布台用同一判据，避免两处打架
         seg_total = sum(x["final"] for x in per)
@@ -859,9 +923,9 @@ def collect(root: Path):
     next_stage = pick_next(stage_list=stages)
     if business and not business.get("script_ready"):
         next_stage = stages[4]
-    warnings = impact_warnings(root, us, paths)
+    warnings.extend(impact_warnings(root, us, per, artifacts, shared_docs, asset_files + plate_files))
 
-    return {
+    info = {
         "project": str(root),
         "form": form,
         "layout": detect_layout(root, cfg),
@@ -870,6 +934,7 @@ def collect(root: Path):
         "model": cfg.get("model", ""),
         "episodes": len(eps) if form == "drama" else 1,  # short/replica 都是单条
         "configured_episodes": cfg["episodes"],
+        **({"target_seconds": cfg.get("target_seconds")} if form == "short" else {}),
         "publish_files": len(pub),
         **({"profile": "commerce", "commerce": business} if business else {}),
         "stages": stages,
@@ -878,6 +943,7 @@ def collect(root: Path):
         "cost": cost_summary(root),
         "episodes_detail": per,
     }
+    return studio_guide.prepare(info, us, paths)
 
 
 def pick_next(stage_list):
@@ -895,7 +961,7 @@ def pick_next(stage_list):
         later_done = any(s["status"] == "done" for s in stage_list[i + 1:])
         if not later_done:
             return stage_list[i]
-    return stage_list[pending[0]]
+    return None
 
 
 def stage(key, done, total, detail, names, status=None):
@@ -912,27 +978,36 @@ def stage(key, done, total, detail, names, status=None):
             "done": done, "total": total, "status": status, "detail": detail}
 
 
-def ledger_overview(root: Path, us):
+def ledger_overview(root: Path, us, warnings=None):
     """账本摘要（2026-12-06）：把 _ledger.json 的审核状态压成一行给 09 段用。
 
     返回 '已通过 3 · 待审 1' 这类片段；无账本或读不出时返回空串，不影响原有扫盘。
     只读，不改任何文件；与 ledger_check.py 同源口径。
     """
+    if __package__:
+        from .ledger_check import GATE_VALUES, structure_error
+    else:
+        from ledger_check import GATE_VALUES, structure_error
+
     totals = {"approved": 0, "pending": 0, "revise": 0,
               "abandoned": 0, "adopted": 0, "shots": 0}
     found = False
     for u in us:
-        for d in (u.get("sbd"), u.get("dir")):
+        for d in dict.fromkeys((u.get("sbd"), u.get("dir"))):
             if not d:
                 continue
             lp = Path(d) / "_ledger.json"
             if not lp.is_file():
                 continue
             try:
-                data = json.loads(lp.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                continue
-            if data.get("kind") != "episode_ledger":
+                data = strict_json(lp.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict) and data.get("kind") not in (None, "episode_ledger"):
+                    continue
+                if structure_error(data) or data.get("kind") != "episode_ledger":
+                    raise ValueError("分集账本结构异常")
+            except (ValueError, OSError, RecursionError):
+                if warnings is not None:
+                    warnings.append(f"{lp.relative_to(root).as_posix()} 无法读取或结构异常，未计入审核进度。")
                 continue
             found = True
             for ep in data.get("episodes") or []:
@@ -940,7 +1015,7 @@ def ledger_overview(root: Path, us):
                     totals["shots"] += 1
                     gate = sh.get("gate") if isinstance(sh.get("gate"), dict) else {}
                     dec = gate.get("decision")
-                    if dec in totals:
+                    if dec in GATE_VALUES:
                         totals[dec] += 1
                     if sh.get("adopted"):
                         totals["adopted"] += 1
@@ -998,45 +1073,33 @@ def dual_track_overview(us):
         return ""
     if not gaps:
         return "双轨就绪"
-    return f"双轨 {ready}/{len(us)} 齐 · " + "、".join(gaps)
+    more = f" 等 {len(gaps)} 集" if len(gaps) > 3 else ""
+    return f"双轨 {ready}/{len(us)} 齐 · " + "、".join(gaps[:3]) + more
 
 
-def impact_warnings(root: Path, us, paths=None):
-    """改稿回流提示：比较上下游产物时间，只提示不阻断。
-
-    覆盖 05→06/08→09 两条主链，以及 01/02 上游改动对下游的影响。
-    """
+def impact_warnings(root, units, episodes, artifacts, shared_docs, assets):
+    """仅在同集比较扫描到的真实上下游产物。文件时间只能提示复核，不能认定必须重做。"""
     out = []
-    # 低于此值视为异常时间戳（拷贝/解压/时钟错乱），不参与先后比较，避免报假警
-    sane = 946684800.0  # 2000-01-01
-    paths = paths or layout_paths(root)
-    asset_new = newest([paths["assets"], paths["plates"]])
-    final_old = oldest([u["sbd"] / "成片" for u in us])
-    if (asset_new and final_old and asset_new > sane and final_old > sane
-            and asset_new > final_old):
-        out.append(f"资产最新改动 {fmt_time(asset_new)} 晚于成片 {fmt_time(final_old)}："
-                   f"成片可能过期，按十段回流重做 08→09→10")
-    sb_files = []
-    for u in us:
-        d = u["sbd"]
-        sb_files += [p for p in d.glob("*")
-                     if p.is_file() and p.suffix.lower() in (SB_EXTS | IMAGE_EXTS)]
-    sb_new = max((p.stat().st_mtime for p in sb_files), default=None)
-    seg_old = oldest([u["sbd"] / "视频段" for u in us])
-    if (sb_new and seg_old and sb_new > sane and seg_old > sane
-            and sb_new > seg_old):
-        out.append(f"分镜最新改动 {fmt_time(sb_new)} 晚于视频段 {fmt_time(seg_old)}："
-                   f"已有视频段可能过期，重做 09→10")
-    # 上游创作段改动：概念/角色改了，剧本与下游可能不一致
-    story = paths.get("story")
-    if story and story.is_dir():
-        story_new = newest([story])
-        script_old = oldest([u["dir"] for u in us])
-        if (story_new and script_old and story_new > sane and script_old > sane
-                and story_new > script_old):
-            out.append(f"上游创作段最新改动 {fmt_time(story_new)} 晚于剧本 "
-                       f"{fmt_time(script_old)}：剧本及以下可能与之不一致，"
-                       f"按修订模式回 05 或只重做受影响部分")
+    common = _times(shared_docs)
+    asset_time = max(_times(assets), default=0)
+    for unit, ep, (segs, finals) in zip(units, episodes, artifacts, strict=True):
+        concept = common + (_times([unit["story"] / "treatment.md"]) if ep["treatment"] else [])
+        script = _times([unit["script"]]) if ep["script"] else []
+        boards = _times(root / p for p in ep["storyboard"] + ep["plates"] if root / p != unit["script"])
+        prompts = _times(root / p for p in ep["prompts"])
+        segment = _times(segs)
+        final = _times(finals)
+
+        def compare(start, end, before, after, label=ep["label"]):
+            if start and end and start > end:
+                out.append(f"{label} · {before}最新改动 {fmt_time(start)} 晚于{after} "
+                           f"{fmt_time(end)}，请核对{after}是否需要更新。")
+
+        compare(max(concept, default=0), max(script, default=0), "上游创作段", "剧本")
+        compare(max(script, default=0), min(boards, default=0), "稿件", "分镜")
+        compare(max(boards + prompts, default=0), min(segment, default=0), "分镜", "视频段")
+        compare(max(segment, default=0), max(final, default=0), "视频段", "成片")
+        compare(asset_time, max(final, default=0), "共用资产", "成片")
     return out
 
 
@@ -1053,6 +1116,16 @@ def cost_summary(root: Path):
     return summarize(state, bad) if state or bad else None
 
 
+def print_guide(info):
+    step = info["guide"]
+    scope = f"第{step['episode']}集 · " if "episode" in step else ""
+    print(f"下一步  {scope}{step['title']}")
+    print(f"  {step['reason']}")
+    print(f"  位置  {step['target']}")
+    shell = "PowerShell" if os.name == "nt" else "终端"
+    print(f"  {shell}  {studio_guide.display(step['argv'])}")
+
+
 def print_status_replica(info):
     """复刻形态状态输出：七步流程，不套十段路由。
 
@@ -1064,7 +1137,8 @@ def print_status_replica(info):
     src = info.get("source") or "（未记录源片）"
     print(f"形态 视频复刻 · 源片 {src} · {info['segments']} 段 · "
           f"状态 {info['status'] or '未记录'}\n")
-    print(f"{'步':<4}{'环节':<14}{'进度':<8}说明")
+    print_guide(info)
+    print(f"\n{'步':<4}{'环节':<14}{'进度':<8}说明")
     marks = {True: "完成", False: "待做"}
     for i, s in enumerate(info["steps"], 1):
         print(f"{i:<4}{s['name']:<14}{marks[s['done']]:<8}{s['detail']}")
@@ -1095,15 +1169,12 @@ def print_status(info):
         layout_note = "七目录" if info.get("layout") == "v3" else "旧多集布局"
     print(f"形态 {form_label} · 画幅 {info['aspect']} · 模型 {info['model']} · "
           f"{scope} · 布局 {layout_note}\n")
-    print(f"{'段':<4}{'阶段':<16}{'进度':<10}{'状态':<8}说明")
+    print_guide(info)
+    print(f"\n{'段':<4}{'阶段':<16}{'进度':<10}{'状态':<8}说明")
     label = {"done": "完成", "active": "进行中", "pending": "待开始", "skip": "可跳过"}
     for i, s in enumerate(info["stages"], 1):
         prog = f"{s['done']}/{s['total']}"
         print(f"{i:<4}{s['name']:<16}{prog:<10}{label[s['status']]:<8}{s['detail']}")
-    nxt = info["next"]
-    print()
-    print(f"当前焦点段：{nxt['name']}（{nxt['detail']}）" if nxt
-          else "十段产物齐备，进入整体验收。")
     if info.get("layout") == "v3":
         print("入口：全流程从 01 起；手上已有资料就从能支持的那段进，不必补前序。")
     c = info.get("cost")
@@ -1154,13 +1225,20 @@ def load_novel_index(root: Path):
         return None
 
 
-def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(), require_review=False):
+def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(), require_review=False, episode=None):
     root = root.resolve()
+    media_reports = tuple(dict.fromkeys(media_reports))
     cfg = load_config(root) if cfg is None else cfg
     form = cfg.get("form") or "drama"
     paths = layout_paths(root, cfg)
     us = units(root, cfg)
     checks = []
+    if episode is not None:
+        if form != "drama" or require_review:
+            raise ConfigError("仅短剧制作检查可按集定位，定稿联合验收覆盖整个作品。")
+        us = [u for u in us if u["num"] == episode]
+        if not us:
+            raise ConfigError(f"未找到第{episode}集，请先用 status 核对集目录。")
     py = sys.executable
     seen_boards = set()
 
@@ -1244,7 +1322,7 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(),
         checks.append(("generation_trace 生成输入与回执",
                        [py, str(HERE / "generation_trace.py"), "verify", str(root), "--json"]))
 
-    for report_id in dict.fromkeys(media_reports):
+    for report_id in media_reports:
         checks.append((f"media_qc 实片报告 {report_id[:12]}",
                        [py, str(HERE / "media_qc.py"), "verify", str(root),
                         "--report-id", report_id, "--require-current", "--json"]))
@@ -1284,7 +1362,11 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(),
                                    "fix": "待任务和审片登记完成后重新检查"})
         results[review_index] = failed
     passed = sum(1 for r in results if r["ok"])
-    return {"project": str(root), "results": results,
+    plan = studio_guide.repair_plan(root, checks, results, paths, us, require_review, media_reports)
+    if episode is not None:
+        plan["argv"] += ["--episode", str(episode)]
+    return {"project": str(root), "results": results, "repair": plan,
+            **({"episode": episode, "scope": "episode_with_project_checks"} if episode is not None else {}),
             "ok": bool(results) and passed == len(results),
             "summary": {"total": len(results), "passed": passed,
                         "failed": len(results) - passed},
@@ -1397,12 +1479,37 @@ def _child_result(name, cmd, code, stdout, stderr):
             "findings": findings, "output": output}
 
 
-def print_check(res):
+def print_check(res, brief=False):
     if "cache" in res:
         stats = res["cache"]
         print(f"增量检查：命中 {stats['hits']} 项，未命中 {stats['misses']} 项，跳过缓存 {stats['bypassed']} 项")
     if not res["results"]:
         print("没有可机检的产物（先到分镜台产出分镜 JSON，或先备素材）。")
+        return
+    summary = res["summary"]
+    plan = res["repair"]
+    title = "定稿联合检查" if plan["require_review"] else "制作检查"
+    if "episode" in res:
+        title = f"第{res['episode']}集制作检查（含项目共用检查）"
+    print(f"{title}  {summary['passed']}/{summary['total']} 项通过 · "
+          f"{summary['failed']} 项失败 · {plan['warning_count']} 条提醒")
+    for i, item in enumerate(plan["items"]):
+        if i and not brief:
+            break
+        mark = ("先修" if i == 0 else "待修") if item["level"] == "FAIL" else "提醒"
+        print(f"  {mark}  {item['title']} {'、'.join(item['rules'])} · {studio_guide.location(item)}")
+        if item["level"] == "FAIL":
+            print("        " + item["fix"])
+            if brief:
+                findings = res["results"][item["index"]]["findings"]
+                msg = next((f.get("msg") for f in findings if f.get("level") == "FAIL"), "")
+                if msg:
+                    print(f"        详情  {str(msg)[:180]}")
+    if not res["ok"]:
+        print("  复查  " + studio_guide.display(plan["argv"]))
+    if brief:
+        for w in res.get("warnings") or []:
+            print(f"警告：{w}")
         return
     for i, r in enumerate(res["results"], 1):
         mark = "PASS" if r["ok"] else "FAIL"
@@ -1415,7 +1522,7 @@ def print_check(res):
         elif not r["ok"] and r["output"]:
             for ln in r["output"].splitlines()[-12:]:
                 print(f"    {ln}")
-    print(f"\n汇总：{'全部通过' if res['ok'] else '存在失败项，按上面输出修到 PASS'}（{len(res['results'])} 项）")
+    print(f"\n汇总：{'本次检查通过' if res['ok'] else '存在失败项，按上面输出修到 PASS'}（{len(res['results'])} 项）")
     for w in res.get("warnings") or []:
         print(f"警告：{w}")
 
@@ -1423,180 +1530,40 @@ def print_check(res):
 def cmd_board(args):
     root = Path(args.root).resolve()
     if not root.is_dir():
-        print(f"项目目录不存在：{root}")
-        return 2
+        return usage_error(args, f"项目目录不存在：{root}")
+    out = Path(args.out).absolute() if args.out else root / ".studio" / "board.html"
+    if out.suffix.lower() not in (".html", ".htm") or out.is_symlink() or out.is_dir():
+        return usage_error(args, "请使用独立的 .html 或 .htm 文件作为看板输出路径。")
+    if out.is_file() and out.stat().st_size:
+        with out.open("rb") as stream:
+            head = stream.read(16384)
+        if not studio_board.is_board(head):
+            return usage_error(args, f"保留已有文件，请用 --out 指定其他看板路径：{out}")
     info = collect(root)
-    out = Path(args.out) if args.out else root / ".studio" / "board.html"
+    require_review = getattr(args, "require_review", False)
+    if info["form"] == "replica" and require_review:
+        return usage_error(args, "复刻须由外部技能完成双轨审核，请使用普通看板查看进度。")
+    report = None
+    if info["form"] != "replica" and (getattr(args, "check", False) or require_review):
+        report = run_check(root, require_review=require_review)
+        info["inspection"] = {k: report[k] for k in ("ok", "summary", "repair", "warnings")}
+    page = render_board(info)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_board(info), encoding="utf-8", newline="\n")
+    with atomic_writer(out) as tmp:
+        tmp.write(page)
     print(f"看板已生成：{out}")
+    if report:
+        print_check(report, brief=True)
+        return 0 if report["ok"] else 1
+    if info["form"] == "replica":
+        print("七步产物快照，切片确认和双轨审核由外部技能与用户完成。")
+    else:
+        print("本次未机检。需要检查结果时在 board 命令后加 --check。")
     return 0
 
 
-BOARD_CSS = """
-:root{--bg:#0f1115;--panel:#171a21;--line:rgba(255,255,255,.09);--txt:#e6edf3;
---dim:#9aa4b2;--faint:#6e7681;--done:#3fb950;--active:#d29922;--wait:#6e7681}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);
-font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-.wrap{max-width:1120px;margin:0 auto;padding:32px 24px 48px}
-h1{margin:0 0 6px;font-size:22px;font-weight:650;letter-spacing:.2px}
-.meta{color:var(--dim);font-size:13px}
-.meta span{margin-right:14px}
-.track{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:28px 0 24px}.st{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
-.st.now{border-color:var(--active);box-shadow:0 0 0 1px rgba(210,153,34,.35)}
-.st.done .dot{background:var(--done)}
-.st.active .dot{background:var(--active)}
-.st.pending{background:#14171d;border-color:rgba(255,255,255,.06)}
-.st.pending .no{color:#5d646e}
-.st.pending .nm{color:#b9c1cc}
-.st.pending .prog{color:#8b949e}
-.st.pending .det{color:#7d8590}
-.st.pending .dot{background:var(--wait)}
-.st.skip{background:#12151a;border-color:rgba(255,255,255,.04);opacity:.72}
-.st.skip .dot{background:transparent;border:1px solid var(--wait)}
-.st .no{color:var(--faint);font-size:11px;letter-spacing:.08em}
-.st .nm{margin:4px 0 10px;font-size:14px;font-weight:600}
-.st .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;
-vertical-align:middle}
-.st .prog{font-variant-numeric:tabular-nums;font-size:18px;font-weight:600}
-.st .prog small{font-size:12px;color:var(--faint);font-weight:400}
-.st .det{color:var(--dim);font-size:12px;margin-top:6px;min-height:2.4em}
-.cols{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
-@media(max-width:900px){.cols{grid-template-columns:1fr}.track{grid-template-columns:1fr 1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
-.card h2{margin:0 0 12px;font-size:13px;font-weight:600;color:var(--dim);
-letter-spacing:.04em;text-transform:uppercase}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
-th{color:var(--faint);font-weight:500;font-size:11px;letter-spacing:.04em}
-td.num{font-variant-numeric:tabular-nums}
-.y{color:var(--done)}.n{color:var(--faint)}
-.warn{border-left:2px solid var(--active);padding:4px 0 4px 10px;margin:0 0 10px;
-color:var(--dim);font-size:13px}
-code{font:12px/1.5 Consolas,"Courier New",monospace;background:rgba(255,255,255,.06);
-padding:2px 6px;border-radius:4px;color:#c9d1d9}
-.next{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
-.next b{color:var(--active);font-weight:600}
-.next .cmd{display:block;margin-top:8px}
-.next .hint{display:block;margin-top:6px;color:var(--faint);font-size:12px}
-.empty{color:var(--faint);font-size:13px}
-"""
-
-
 def render_board(info):
-    label = {"done": "完成", "active": "进行中", "pending": "待开始", "skip": "可跳过"}
-    now_key = info["next"]["key"] if info["next"] else None
-    is_short = info.get("form") == "short"
-    business = info.get("commerce")
-    kind = "短视频工作室" if is_short else "短剧工作室"
-    cells = []
-    for i, s in enumerate(info["stages"], 1):
-        cls = s["status"] + (" now" if s["key"] == now_key else "")
-        cells.append(
-            f'<div class="st {cls}"><div class="no">阶段 {i:02d}</div>'
-            f'<div class="nm">{esc(s["name"])}</div>'
-            f'<div><span class="dot"></span>{label[s["status"]]}</div>'
-            f'<div class="prog">{s["done"]}<small>/{s["total"]}</small></div>'
-            f'<div class="det">{esc(s["detail"])}</div></div>')
-
-    if business:
-        # 只显示核验结果。历史包、空脚本、无收据视频不能把业务状态点亮。
-        kind = "带货短视频工作室"
-        card_title = "单条核验"
-        statuses = (("脚本与证据", business.get("script_ready")),
-                    ("当前成片", business.get("artifact_sha256")),
-                    ("发布包", business["ok"] and business.get("release_sha256")),
-                    ("发布授权", business.get("publication_authorized")))
-        headers = "".join(f"<th>{name}</th>" for name, _ in statuses)
-        row = "".join('<td class="y">已核对</td>' if done else '<td class="n">待核对</td>'
-                      for _, done in statuses)
-        ep_table = f"<table><tr>{headers}</tr><tr>{row}</tr></table>"
-    elif is_short:
-        e = info["episodes_detail"][0] if info["episodes_detail"] else None
-        if e:
-            segs = e["segments"] or e["final"]
-            rows = (f'<tr><td class="num">本片</td>'
-                    f'<td class="{"y" if e["script"] else "n"}">{"有" if e["script"] else "—"}</td>'
-                    f'<td class="num{" y" if e["storyboard"] else " n"}">{len(e["storyboard"])}</td>'
-                    f'<td class="num{" y" if e["plates"] else " n"}">{len(e["plates"])}</td>'
-                    f'<td class="num{" y" if segs else " n"}">{segs}</td>'
-                    f'<td class="num{" y" if info.get("publish_files") else " n"}">'
-                    f'{info.get("publish_files", 0)}</td></tr>')
-            ep_table = ("<table><tr><th>单位</th><th>脚本</th><th>分镜表</th><th>关键帧</th>"
-                        "<th>视频段</th><th>发布包</th></tr>" + rows + "</table>")
-        else:
-            ep_table = ('<p class="empty">还没有脚本。先跑 '
-                        '<code>studio.py init --form short</code> 建项目。</p>')
-        card_title = "单条明细"
-    else:
-        rows = []
-        for e in info["episodes_detail"]:
-            rows.append(
-                f'<tr><td class="num">第 {e["num"]} 集</td>'
-                f'<td class="{"y" if e["treatment"] else "n"}">{"有" if e["treatment"] else "—"}</td>'
-                f'<td class="{"y" if e["script"] else "n"}">{"有" if e["script"] else "—"}</td>'
-                f'<td class="{"y" if e["acting"] else "n"}">{"有" if e["acting"] else "—"}</td>'
-                f'<td class="num{" y" if e["storyboard"] else " n"}">{len(e["storyboard"])}</td>'
-                f'<td class="num{" y" if e["prompts"] else " n"}">{len(e["prompts"])}</td>'
-                f'<td class="num{" y" if e["segments"] else " n"}">{e["segments"]}</td>'
-                f'<td class="num{" y" if e["final"] else " n"}">{e["final"]}</td></tr>')
-        ep_table = ("<table><tr><th>集</th><th>分场</th><th>剧本</th><th>表演</th>"
-                    "<th>分镜</th><th>提示词</th><th>视频段</th><th>成片</th></tr>"
-                    + "".join(rows) + "</table>"
-                    if rows else '<p class="empty">还没有分集目录。先跑 '
-                                 '<code>studio.py init</code> 建项目。</p>')
-        card_title = "分集明细"
-
-    if info["warnings"]:
-        warn_html = "".join(f'<p class="warn">{esc(w)}</p>' for w in info["warnings"])
-    elif business:
-        warn_html = '<p class="empty">核验结果取自生成看板时的文件和有效期，交付前请复查。</p>'
-    else:
-        warn_html = '<p class="empty">上游产物均早于下游，没有待回流的改稿。</p>'
-
-    nxt = info["next"]
-    if business:
-        key = "script" if not business.get("script_ready") else "release"
-        command = f'python scripts/commerce.py check "作品目录" --stage {key} --json'
-        next_html = (f'<div class="next"><b>{esc(business["message"])}</b>'
-                     f'<span class="hint">在工作室根目录运行，将“作品目录”换成本片路径。发布授权单独核对，命令不外发。</span>'
-                     f'<code class="cmd">{esc(command)}</code></div>')
-    elif nxt:
-        cmd = "python scripts/studio.py check ."
-        next_html = (f'<div class="next">当前焦点段：<b>{esc(nxt["name"])}</b>'
-                     f'<span class="hint">{esc(nxt["detail"])}</span>'
-                     f'<code class="cmd">{cmd}</code>'
-                     f'<span class="hint">跑门禁，全绿再往下走；手上已有资料可直接跳到能支持的那段。</span>'
-                     f'</div>')
-    else:
-        next_html = ('<div class="next">十段产物齐备，进入整体验收：'
-                     '<code class="cmd">python scripts/qa_batch.py</code></div>')
-
-    scope = f"{info['episodes']} 集" if not is_short else "单条"
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{kind} · {esc(info["title"])}</title>
-<style>{BOARD_CSS}</style></head>
-<body><div class="wrap">
-<h1>{kind} · {esc(info["title"])}</h1>
-<div class="meta"><span>画幅 {esc(str(info["aspect"]))}</span>
-<span>模型 {esc(str(info["model"]))}</span>
-<span>{scope}</span>
-<span>生成于 {stamp}</span></div>
-<div class="track">{"".join(cells)}</div>
-<div class="cols">
-<div class="card"><h2>{card_title}</h2>{ep_table}</div>
-<div class="card"><h2>改稿回流</h2>{warn_html}{next_html}</div>
-</div></div></body></html>
-"""
-
-
-def esc(v):
-    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            .replace('"', "&quot;"))
+    return studio_board.render_board(info)
 
 
 BRIEF_TEMPLATE = """# 项目 Brief
@@ -1715,6 +1682,43 @@ def project_form(root):
     return form
 
 
+_COUNT = r"[\d零一二两三四五六七八九十百]+"
+
+
+def _count(token):
+    """总集数、时长和版本数共用。无法确定的写法交给用户核实。"""
+    token = token.replace("两", "二")
+    if token.isdecimal():
+        return int(token) if len(token) < 7 else 0
+    digits = "零一二三四五六七八九"
+    if re.fullmatch("[一二三四五六七八九]百(?:零[一二三四五六七八九]|[一二三四五六七八九]十[一二三四五六七八九]?)?", token):
+        return digits.index(token[0]) * 100 + (_count(token[2:].lstrip("零")) if token[2:] else 0)
+    if re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", token):
+        a, b = token.split("十")
+        return (digits.index(a) if a else 1) * 10 + (digits.index(b) if b else 0)
+    return digits.index(token) if len(token) == 1 and token in digits else 0
+
+
+def _seconds(text):
+    """优先首个明确时长。分镜和分场里的“分”不能当作分钟。"""
+    number = rf"(?:{_COUNT}(?:\.\d+)?|半)"
+    match = re.search(rf"({number})(分钟|分(?={number}秒|半)|秒|seconds?|sec|s\b)", text)
+    if not match:
+        return None
+
+    def value(token):
+        if token == "半":
+            return 0.5
+        return float(token) if re.fullmatch(r"\d+(?:\.\d+)?", token) else float(_count(token))
+
+    duration = value(match[1])
+    tail = text[match.end():]
+    if match[2].startswith("分"):
+        extra = re.match(rf"({number})秒", tail)
+        return duration * 60 + (value(extra[1]) if extra else 30 if tail.startswith("半") else 0)
+    return duration + (0.5 if tail.startswith("半") else 0)
+
+
 def _version_count(text):
     # “一条片做两个版本”是两版。优先读明确的版本数，避免把“第十三版”当成“三版”。
     number = r"(?<![第\d零一二两三四五六七八九十])(\d+|[零一二两三四五六七八九十]+)"
@@ -1725,14 +1729,7 @@ def _version_count(text):
         match = re.search(number + r"(?:条|款视频|个带货视频)", text)
     if not match:
         return 1
-    token = match[1].replace("两", "二")
-    if token.isdecimal():
-        return int(token) if len(token) < 7 else 0
-    digits = "零一二三四五六七八九"
-    if re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", token):
-        a, b = token.split("十")
-        return (digits.index(a) if a else 1) * 10 + (digits.index(b) if b else 0)
-    return digits.index(token) if len(token) == 1 else 0
+    return _count(match[1])
 
 
 def _commerce_scope(text):
@@ -1758,11 +1755,65 @@ def _commerce_scope(text):
     return None
 
 
+def _inspection(text):
+    """只识别明确的查询。否定的检查与明确要求修改的稿件仍按创作意图分流。"""
+    if re.search(r"(?:不要|不用|无需|别|不)(?:再|只)?(?:查|检查|看|核对|验收)", text):
+        return None
+    if re.search(r"(?:做|拍|写)(?:一条|一个|一部).{0,30}(?:短视频|短剧|口播|短片|广告)", text):
+        return None
+    if re.search(r"待回执|没(?:有)?回执|未回执|查账|查.{0,6}(?:回执|在途|待核销)", text):
+        return "recover"
+    if re.search(r"发布授权|能(?:不能)?发布了吗|可以发了吗|可以发布吗|能发了吗|能不能发布", text):
+        return "release"
+    if re.search(r"联合验收|定稿前.{0,4}(?:核验|检查|验收)|验收门禁|能交付了吗|可以交付吗", text):
+        return "verify"
+    if re.search(r"漏审|没审|未审|待审镜头|审片进度|审片缺口|哪些镜头.{0,8}(?:审|通过)", text):
+        return "review"
+    if re.search(r"(?:只|先|重新|跑|做|项目|作品|出片前|全量|只读|请|帮我|^)(?:跑|做)?(?:检查|机检|复查)|"
+                 r"查错|检查一下|检查结果|机检|^复查", text):
+        return "check"
+    if re.search(r"重写|改写|修改|续写", text):
+        return None
+    if re.search(r"进度|做到哪|进行到哪|下一步(?:做什么|是什么|怎么做|[？?]?$)|查看状态|接下来做什么|"
+                 r"双轨审核页|(?:看|打开|查看|^)(?:项目|制作)?看板", text):
+        return "status"
+    return None
+
+
+def _inspection_plan(result, root, intent, text):
+    # 本仓对复刻只识别七步，不用十段门禁代替外部审核。
+    if result["form"] == "replica":
+        intent = "status"
+    elif intent == "release" and not result.get("profile"):
+        intent = "verify"
+    script, op, *flags = {
+        "recover": ("task_ledger", "recover"),
+        "review": ("review_ledger", "gate"),
+        "release": ("commerce", "check", "--stage", "release"),
+        "verify": ("studio", "check", "--require-review"),
+        "check": ("studio", "check"),
+        "status": ("studio", "status", "--brief"),
+    }[intent]
+    episode = re.search(rf"第({_COUNT})集", text)
+    if episode and intent in ("status", "check") and result["form"] == "drama":
+        flags += ["--episode", str(_count(episode[1]))]
+    result.update(stage="resume", mode="single", intent=intent, read_only=True,
+                  entry=f"{script}.py {op}",
+                  command=studio_guide.command(root, op, *flags, "--json", script=script))
+    if intent in ("release", "verify"):
+        result["notice"] = "只核对当前版本，不执行发布。对外发布仍需明确授权。"
+    if "看板" in text:
+        board = root / ".studio/board.html"
+        result["board"] = {"path": str(board), "exists": board.is_file(), "snapshot": True}
+    return result
+
+
 def route_request(request, root=None):
     """只给出调用目标，写盘、确认和生成由 Agent 按任务范围处理。"""
     def ask(reason):
         return {"action": "clarify", "reason": reason}
 
+    root = Path(root).absolute() if root else None
     try:
         existing = project_form(root) if root else None
         previous = load_config(root).get("profile") if existing else None
@@ -1782,12 +1833,14 @@ def route_request(request, root=None):
         r"带货|卖货|挂车|商品卡|商品(?:图)?(?:演示|展示|口播|种草|短?视频|广告)|电商|tiktokshop|shoppablevideo|productvideo", text))
     if previous == "commerce" and negative:
         return ask("当前为带货工程，请指定独立普通短视频目录，以免跳过商品核验。")
-    if re.search(r"安装|部署|修复代码|优化.{0,8}(?:路由|触发)|怎么使用|有什么区别|如何安装|写.{0,5}单元测试", text):
+    if re.search(r"安装|部署|修复代码|优化.{0,12}(?:路由|触发|工作流|使用体验)|怎么使用|有什么区别|如何安装|写.{0,5}单元测试", text):
         return {"action": "skip", "reason": "工具维护或咨询"}
     text = re.sub(r"(?:不要|不用|不做|不必|别|无需|不是|不)(?:做|走|用|再|要)?(?:视频复刻|复刻|换人|短剧|短视频|多集|重做下游|出片|生成)", "", text)
-    duration = re.search(r"(\d+(?:\.\d+)?)(秒|分钟|seconds?|sec|s\b)", text)
-    seconds = float(duration[1]) * (60 if duration[2] == "分钟" else 1) if duration else None
-    episodes = re.search(r"(?<!第)(?<!\d)(\d+)集", text)
+    inspect = _inspection(text)
+    if inspect and not existing and (root or re.search(r"作品|镜头|剧集|短剧|短视频|分镜|出片|复刻|审片|回执", text)):
+        return ask("请指定已有作品目录，用来查看进度或检查，不会新建作品。")
+    seconds = _seconds(text)
+    episodes = re.search(rf"(?<![上下第\d零一二两三四五六七八九十百])({_COUNT})(?:集|episodes?)", text)
     serial = re.search(r"多集|跨集|分集|第[零一二三四五六七八九十百两\d]+集|[两二三四五六七八九十百\d]+集|连续剧|扩成系列|shortdrama|\d+episodes?", text)
     replica = re.search(r"复刻|切镜|拆镜|换人|换角|换脸|人物替换|角色替换|换成我的|保留.{0,5}运镜|运镜保留|一采|二采|viggle|remake|replace.{0,10}(actor|person)", text)
     short = selling or re.search(r"短视频|口播|短片|单条|一条(?!分镜|提示词)|发布台|shortvideo|reel", text)
@@ -1814,9 +1867,14 @@ def route_request(request, root=None):
         intent = "short"
     else:
         intent = None
+    interval = re.search(rf"{_COUNT}(?:秒|分钟|集)?(?:至|到|[-~～—]){_COUNT}(?:秒|分钟|集)", text)
+    if not existing and interval and not re.search(rf"{_COUNT}(?:秒|分钟|集)", text[:interval.start()]):
+        return ask("建档需要一个明确的目标时长或总集数，请确认范围中的具体数值。")
+    if not existing and re.search(rf"{_COUNT}分之{_COUNT}(?:秒|分钟)", text):
+        return ask("请用秒数确认目标时长。")
     if intent == "short" and seconds is not None and not 0 < seconds <= 60:
         return ask("单条短视频须在 60 秒内，是否调整时长或改为分集？")
-    if intent == "drama" and episodes and int(episodes[1]) < 1:
+    if intent == "drama" and episodes and _count(episodes[1]) < 1:
         return ask("请核对总集数。")
     if existing and intent and intent != existing:
         return ask(f"当前为 {existing}，需求指向 {intent}，请指定新的作品目录或澄清本次范围。")
@@ -1837,7 +1895,9 @@ def route_request(request, root=None):
         if count > 1:
             result["campaign"] = "先做基准片，经审核后用 commerce.py variants 预览扩版"
     if existing:
-        result["status"] = [sys.executable, str(HERE / "studio.py"), "status", str(root), "--json"]
+        result["status"] = studio_guide.command(root, "status", "--json")
+        if inspect:
+            return _inspection_plan(result, root, inspect, text)
     if result.get("profile") == "commerce" and re.search(r"复盘|对比.{0,25}(?:成交|点击|转化)", text):
         result.update(stage="report", mode="single", entry="commerce.py report", required=["活动目录", "聚合 CSV"])
         return result
@@ -1892,7 +1952,7 @@ def route_request(request, root=None):
         if result.get("profile") == "commerce":
             argv += ["--profile", "commerce"]
         if form == "drama" and episodes:
-            argv += ["--episodes", episodes[1]]
+            argv += ["--episodes", str(_count(episodes[1]))]
         result["init_if_requested"] = argv
     return result
 
@@ -1944,9 +2004,17 @@ def cmd_init(args):
         return 2
     cfg_file = root / STUDIO_NAME
     already = cfg_file.is_file()
-    if profile and existing and (not already or load_config(root).get("profile") != profile):
+    cfg = load_config(root) if existing else {}
+    if profile and existing and (not already or cfg.get("profile") != profile):
         print("不覆盖旧工程，已有短片请先用 commerce.py enable 预览", file=sys.stderr)
         return 2
+    if existing:
+        profile = cfg.get("profile")
+        expected_layout = LAYOUT_SHORT if form == "short" else LAYOUT_V3
+        if detect_layout(root, cfg) == "v2" or resolve_layout(root, cfg) != expected_layout:
+            print(f"识别到旧布局，保留原目录和文件：{root}")
+            print_guide(collect(root))
+            return 0
     if profile and any(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
                        for p in [cfg_file, *(root / d for d in SHORT_TOP_DIRS), root / "02_项目/commerce"]):
         print("不能在链接目录内初始化带货工程", file=sys.stderr)
@@ -1965,7 +2033,7 @@ def cmd_init(args):
     # 三份控制文件只在缺失时写，不覆盖用户已填内容
     controls = {
         "brief.md": BRIEF_TEMPLATE,
-        "project-status.md": STATUS_TEMPLATE.format(title=args.title or root.name),
+        "project-status.md": STATUS_TEMPLATE.format(title=cfg.get("title") or args.title or root.name),
         "routing.md": ROUTING_TEMPLATE,
     }
     for name, body in controls.items():
@@ -2025,19 +2093,15 @@ def cmd_init(args):
     print(f"{kind}已就绪：{root}")
     if already:
         print(f"已有 {STUDIO_NAME}，保留原配置{'' if form == 'drama' else '（形态以配置为准）'}，只补齐目录。")
+    info = collect(root)
     if form == "short":
-        print(f"骨架（短剧/短视频完全隔离，6 目录）：{' · '.join(top_dirs)}/")
-        print(f"控制文件：{names['project']}/{{brief.md, project-status.md, routing.md}}")
-        print(f"目标时长 {args.target}s；下一步：写 {names['script']}/{SCRIPT_NAMES['short']} "
-              f"→ python studio.py status .")
+        seconds = info.get("target_seconds")
+        duration = f"{seconds:g}" if isinstance(seconds, (float, int)) else seconds
+        print(f"目标时长 {duration} 秒" if duration else "尚未设置目标时长")
     else:
-        eps = f"第1..{max(1, args.episodes)}集"
-        print(f"骨架（11 目录）：{' · '.join(top_dirs)}/")
-        print(f"控制文件：{names['project']}/{{brief.md, project-status.md, routing.md}}")
-        print(f"集级子目录：{eps}/ 摊销在 {names['story']}/{names['script']}/"
-              f"{LAYOUT_V3['performance'][:2]}/{LAYOUT_V3['shots'][:2]}/{LAYOUT_V3['prompts'][:2]} 内")
-        print(f"下一步：填 {LAYOUT_V3['project']}/brief.md → 写 {LAYOUT_V3['story']}/synopsis.md"
-              "（或直接从手上已有的那段开始） → python studio.py status .")
+        print(f"已识别 {info['episodes']} 集")
+    print(f"项目需求  {names['project']}/brief.md")
+    print_guide(info)
 
     # 可选：初始化时顺带建原著结构索引
     novel = getattr(args, "novel", "")
@@ -2058,11 +2122,18 @@ def cmd_init(args):
     return 0
 
 
+def usage_error(args, message):
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": False, "error": message}, ensure_ascii=False))
+    else:
+        print(message, file=sys.stderr)
+    return 2
+
+
 def cmd_status(args):
     root = Path(args.root).resolve()
     if not root.is_dir():
-        print(f"项目目录不存在：{root}")
-        return 2
+        return usage_error(args, f"项目目录不存在：{root}")
     # --impact：直接答「改了 X 要重出什么」，依赖图优先于 mtime 粗判
     if getattr(args, "impact", ""):
         sys.path.insert(0, str(HERE))
@@ -2073,8 +2144,8 @@ def cmd_status(args):
             return 2
         data = load_impact(root)
         if data is None:
-            print(f"_impact.json 缺失或损坏，请重建索引：python scripts/impact_graph.py build {root}")
-            return 2
+            build = studio_guide.command(root, "build", script="impact_graph")
+            return usage_error(args, "_impact.json 缺失或损坏，请重建索引 " + studio_guide.display(build))
         res = query(data, args.impact)
         if res is None:
             msg = f"未找到引用：{args.impact}（刚改过分镜则先重跑 impact_graph build）"
@@ -2084,8 +2155,24 @@ def cmd_status(args):
               else json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     info = collect(root)
+    episode = getattr(args, "episode", None)
+    if episode is not None:
+        ep = next((e for e in info.get("episodes_detail", []) if e["num"] == episode), None)
+        if info["form"] != "drama" or not ep:
+            msg = ("只有短剧支持按集定位" if info["form"] != "drama" else
+                   f"未找到第{episode}集。请核对集目录，可用集号：" +
+                   ("、".join(str(e["num"]) for e in info["episodes_detail"]) or "无"))
+            return usage_error(args, msg)
+        info["focus_episode"] = episode
+        info["guide"] = studio_guide.guide(info, ep)
     if args.json:
+        if getattr(args, "brief", False):
+            info = {k: info[k] for k in ("project", "form", "title", "profile", "focus_episode", "guide")
+                    if k in info}
         print(json.dumps(info, ensure_ascii=False, indent=2))
+    elif getattr(args, "brief", False) or episode is not None:
+        print(f"《{info['title']}》 · {root}")
+        print_guide(info)
     else:
         print_status(info)
     return 0
@@ -2096,17 +2183,17 @@ def cmd_check(args):
     incremental = getattr(args, "incremental", False)
     require_review = getattr(args, "require_review", False)
     if not root.is_dir():
-        print(f"项目目录不存在：{root}")
-        return 2
+        return usage_error(args, f"项目目录不存在：{root}")
     # 复刻形态没有十段机检项：它的校验在外部技能与 ledger_check 之外（2026-12-06）
     # 形态判定与 collect 同口径：配置优先，目录启发式只在无 studio.json 时兜底
     cfg = load_config(root)
     has_cfg = (root / STUDIO_NAME).is_file()
     if cfg.get("form") == "replica" or (
             not has_cfg and cfg.get("form") != "short" and detect_replica(root)):
+        if getattr(args, "episode", None) is not None:
+            return usage_error(args, "只有短剧支持按集定位")
         if require_review:
-            print("复刻使用外部技能的双轨审核，不能用 --require-review 代替", file=sys.stderr)
-            return 2
+            return usage_error(args, "复刻使用外部技能的双轨审核，不能用 --require-review 代替")
         if args.json:
             print(json.dumps({"project": str(root), "form": "replica", "skipped": True,
                               "ok": None, "results": [],
@@ -2122,11 +2209,12 @@ def cmd_check(args):
         print("切片质量、一采像不像、接缝是否达标由外部技能与人工审核判定。")
         return 0
     res = run_check(root, jobs=getattr(args, "jobs", 4), cfg=cfg, incremental=incremental,
-                    media_reports=getattr(args, "media_report", ()), require_review=require_review)
+                    media_reports=getattr(args, "media_report", ()), require_review=require_review,
+                    episode=getattr(args, "episode", None))
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
-        print_check(res)
+        print_check(res, brief=getattr(args, "brief", False))
     return 0 if res["ok"] else 1
 
 
@@ -2224,6 +2312,12 @@ def selftest():
         assert info["stages"][7]["done"] == 1, info["stages"][7]
         assert any("提示词稿" in s["detail"] for s in info["stages"] if s["key"] == "storyboard")
 
+        assert run_check(root, episode=1)["ok"], "第一集可独立复查"
+        pending = run_check(root)
+        assert not pending["ok"] and pending["repair"]["items"][0]["rule"] == "S3", pending
+        (root / "04_剧本" / "第2集" / "剧本.md").write_text(
+            "# 第2集\n\n## 钩子\n@阿青 在茶棚门口看见了熟人。\n\n## 收尾\n@老周 把信放在桌上。\n",
+            encoding="utf-8", newline="\n")
         res = run_check(root)
         assert res["ok"], json.dumps(res, ensure_ascii=False, indent=2)
 
@@ -2746,12 +2840,16 @@ def main():
     p_status = sub.add_parser("status", help="查看制作进度与当前阶段")
     p_status.add_argument("root")
     p_status.add_argument("--json", action="store_true")
-    p_status.add_argument("--impact", default="",
-                          help="查某素材/场景的改稿影响面（需先 impact_graph build）")
+    p_status.add_argument("--brief", action="store_true", help="只看下一步、位置和可执行命令")
+    focus = p_status.add_mutually_exclusive_group()
+    focus.add_argument("--episode", type=int, help="定位到短剧的指定集")
+    focus.add_argument("--impact", default="", help="查改稿影响面（需先 impact_graph build）")
 
     p_check = sub.add_parser("check", help="跑分镜、引用、清单、场景板与短端口播预算机检")
     p_check.add_argument("root")
     p_check.add_argument("--json", action="store_true")
+    p_check.add_argument("--brief", action="store_true", help="优先列失败位置和复查命令，省略通过项")
+    p_check.add_argument("--episode", type=int, help="只查指定集的稿件和清单，保留全局引用、连续性及回执检查")
     p_check.add_argument("--incremental", action="store_true",
                          help="在 .studio 下缓存可复用的成功检查，默认只读全量检查")
     p_check.add_argument("--require-review", action="store_true",
@@ -2764,6 +2862,8 @@ def main():
     p_board = sub.add_parser("board", help="生成单文件 HTML 工作室看板")
     p_board.add_argument("root")
     p_board.add_argument("--out", default=None, help="输出路径（默认 <项目>/.studio/board.html）")
+    p_board.add_argument("--check", action="store_true", help="附本次全量检查结果，失败仍生成看板并退出 1")
+    p_board.add_argument("--require-review", action="store_true", help="生成看板并检查逐镜验收，包含 --check")
 
     sub.add_parser("selftest", help="自检")
 
@@ -2774,14 +2874,12 @@ def main():
         result = route_request(args.request, args.root)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         sys.exit(0 if result["action"] in ("route", "skip") else 2)
-    if args.cmd == "init":
-        sys.exit(cmd_init(args))
-    if args.cmd == "status":
-        sys.exit(cmd_status(args))
-    if args.cmd == "check":
-        sys.exit(cmd_check(args))
-    if args.cmd == "board":
-        sys.exit(cmd_board(args))
+    handlers = {"init": cmd_init, "status": cmd_status, "check": cmd_check, "board": cmd_board}
+    if args.cmd in handlers:
+        try:
+            sys.exit(handlers[args.cmd](args))
+        except (ConfigError, OSError) as exc:
+            sys.exit(usage_error(args, str(exc)))
     if args.cmd == "selftest":
         sys.exit(selftest())
     ap.print_help()
@@ -2790,8 +2888,4 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    try:
-        main()
-    except ConfigError as exc:
-        print(exc, file=sys.stderr)
-        sys.exit(2)
+    main()

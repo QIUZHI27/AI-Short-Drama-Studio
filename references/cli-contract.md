@@ -103,17 +103,26 @@ elif rc in (0, 1):
       "ok": false,
       "exit": 1,
       "findings": [
-        {"level": "FAIL", "rule": "R1", "file": "第1集/剧本.md", "line": 0,
-         "msg": "引用了不存在的素材：@顾寒", "fix": "把 03_assets/顾寒.png 补上，或改提示词里的名字"}
+        {"level": "FAIL", "rule": "R1", "file": "04_剧本/第1集/剧本.md", "line": 7,
+         "msg": "引用了不存在的素材：@顾寒", "fix": "把 05_资产/顾寒.png 补上，或改提示词里的名字"}
       ],
       "output": "<子脚本原始输出，作为兜底保留>"
     }
   ],
-  "summary": {"total": 3, "passed": 2, "failed": 1}
+  "summary": {"total": 1, "passed": 0, "failed": 1},
+  "repair": {
+    "items": [{"index": 0, "tool": "check_refs", "level": "FAIL", "rule": "R1", "rules": ["R1"],
+               "title": "素材引用", "target": "04_剧本/第1集/剧本.md", "line": 7, "count": 1,
+               "fix": "核对 @名称 与素材文件名，补齐缺少的参考图。"}],
+    "warning_count": 0, "require_review": false,
+    "argv": ["<Python>", "<技能根>/scripts/studio.py", "check", "<作品目录>"]
+  }
 }
 ```
 
-`output` 字段是为了向后兼容与调试保留的原始文本；**agent 应优先读 `findings[]`**，因为 `output` 是截断的。
+`repair.items` 对每个失败或有警告的检查给一个定位，失败优先，同一检查兼有警告时展示失败。`index` 是 `results` 的零基下标。`line=0` 表示没有可靠行号。详细原因与全部警告读 `results[index].findings`，`output` 可能截断。`repair.argv` 用于复查，保留逐镜验收、报告和分集范围，默认全量重算。需要 JSON 时自行在数组末尾加 `--json`。
+
+`check --episode N` 的响应另含 `episode` 与 `scope=episode_with_project_checks`。只限定本集剧本、提示词、分镜和清单，共用检查仍可报告其他集的引用问题。`--require-review` 必须覆盖整个作品。指定无效集号、形态不符或组合冲突时退出 2。`check --brief` 只改变终端显示。
 
 ### 查询类脚本（返回数据而非检查结果）
 
@@ -146,7 +155,9 @@ elif rc in (0, 1):
 
 | 脚本 | `--json` | 说明 |
 |---|---|---|
-| `studio.py status` | 有 | 十段进度、焦点段、成本、影响面 |
+| `studio.py route` | 默认 | `read_only=true` 时 `command` 为只读参数数组，查询不会建档。遇到需要澄清的范围返回 `action=clarify` 并退出 2 |
+| `studio.py status` | 有 | 十段或复刻七步，`next` 为生产阶段，`guide` 为接续动作。`--episode N` 设置 `focus_episode`，`--brief --json` 只返回识别字段与 `guide` |
+| `studio.py board` | 无 | 默认不运行机检。`--check` 和 `--require-review` 失败也生成看板并退出 1。复刻使用外部审核，前者仅展示进度，后者退出 2 |
 | `commerce.py` 全部子命令 | 有 | [单品带货](commerce-video.md)。`check --stage script/generate/render/release/auto` 任选一个阶段。按 `ok` 和 `state` 判定，`ready` 仅指所选阶段。写入命令缺省预览，传 `--apply` 才写入。未通过或待批准退出 1，参数错误退出 2 |
 | `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。定稿可加 `--require-review`，输出 `results[]` |
 | `review_ledger.py gate` | 有 | 逐镜验收。返回 `ok`、`expected`、`reviewed`、`bad_lines`、`findings` 和 `summary`，不含审片备注 |
@@ -186,6 +197,9 @@ elif rc in (0, 1):
 - **不要暴露 traceback 作为唯一信息**：未被捕获的异常应转成人话。
 
 ## 六、已知的语义特殊性
+
+- `status` 的 `guide` 包含 `kind`、`stage`、`title`、`reason`、`target`、`argv`，分集动作另有 `episode`。`target` 相对作品根，`argv` 含实际本机路径，请按参数数组运行。`episodes_detail[].step` 保留各集建议。待回执或异常台账优先于分集工作，`next=null` 只表示没有更后面的制作阶段，不能据此判定验收通过。
+- 复刻 `check --json` 返回 `skipped=true`、`ok=null`，不会运行十段机检。看板只保留文件位置、状态、规则和提示等摘要，导出前仍应检查片名和文件名是否适合分享。
 
 ### 提示词与同源检查
 

@@ -95,26 +95,43 @@ def resolve_path(ledger_parent: Path, ref: str):
     return cands[1]  # 报错时指向「相对项目根」，那是最常见的预期
 
 
+def structure_error(data):
+    """进度与完整检查共用最小结构校验，避免把损坏的半本记录当成审核统计。"""
+    if not isinstance(data, dict):
+        return "L1 账本顶层必须是对象"
+    episodes = data.get("episodes")
+    if not isinstance(episodes, list) or not episodes:
+        return "L1 episodes 必须是非空数组"
+    for i, ep in enumerate(episodes, 1):
+        if not isinstance(ep, dict) or not isinstance(ep.get("shots", []), list):
+            return f"L1 第 {i} 项需要集对象和 shots 数组"
+        for j, shot in enumerate(ep.get("shots", []), 1):
+            if not isinstance(shot, dict):
+                return f"L2 第 {i} 项第 {j} 镜必须是对象"
+            gate = shot.get("gate", {})
+            if not isinstance(gate, dict) or not isinstance(gate.get("decision", ""), str):
+                return f"L6 第 {i} 项第 {j} 镜的 gate.decision 应为文字"
+    return ""
+
+
 def check_ledger(path: Path):
     """返回 (errors, warnings, summary)。错误阻断，警告不阻断。"""
     errors, warnings = [], []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError, RecursionError) as e:
         return [f"L1 账本无法解析：{e}"], [], {}
 
     base = path.parent
     # ---- L1 ----
-    if not isinstance(data, dict):
-        return ["L1 账本顶层必须是对象"], [], {}
+    if error := structure_error(data):
+        return [error], [], {}
     for k in ("schema", "kind", "episodes"):
         if k not in data:
             errors.append(f"L1 缺顶层字段 {k}")
     if data.get("kind") != "episode_ledger":
         warnings.append(f"L1 kind={data.get('kind')!r}，非 episode_ledger（可能是别的账本）")
-    episodes = data.get("episodes")
-    if not isinstance(episodes, list) or not episodes:
-        return ["L1 episodes 必须是非空数组"], warnings, {}
+    episodes = data["episodes"]
 
     counter = {"shots": 0, "approved": 0, "pending": 0, "revise": 0,
                "abandoned": 0, "adopted": 0, "rejected": 0}
@@ -182,7 +199,8 @@ def check_ledger(path: Path):
             decision = gate.get("decision")
             if decision not in GATE_VALUES:
                 errors.append(f"L6 {tag} gate.decision={decision!r} 不在 {GATE_VALUES}")
-            counter[decision] = counter.get(decision, 0) + 1 if decision in counter else 0
+            else:
+                counter[decision] += 1
 
             if adopted:
                 counter["adopted"] += 1

@@ -151,7 +151,7 @@ def collect_refs(texts, *, keep_text=True):
     return refs, line_texts, contents
 
 
-def check(assets, refs, line_texts=None):
+def check(assets, refs, line_texts=None, *, locations=None):
     errors, warnings = [], []
     fold_map = {k.casefold(): k for k in assets}
     if not assets:
@@ -172,9 +172,13 @@ def check(assets, refs, line_texts=None):
             if broken_locs:
                 where = "、".join(f"{f}:{l}" for f, l in broken_locs[:3])
                 errors.append(f"断链引用 @{name}（{where}）——素材目录无对应文件")
+                if locations is not None:
+                    locations[errors[-1]] = broken_locs[0]
             if pending_locs:
                 where = "、".join(f"{f}:{l}" for f, l in pending_locs[:3])
                 warnings.append(f"待补引用 @{name}（{where} 已标注待补）——素材未就绪，出图后复跑本核对")
+                if locations is not None:
+                    locations[warnings[-1]] = pending_locs[0]
     used = {n for n in refs if n in assets}
     for name in sorted(assets):
         if name not in used:
@@ -312,7 +316,8 @@ def main():
             print(f"素材目录不存在: {assets_dir}")
         return 2
     refs, line_texts, contents = collect_refs(texts, keep_text=args.bindings)
-    errors, warnings = check(assets, refs, line_texts)
+    locations = {}
+    errors, warnings = check(assets, refs, line_texts, locations=locations)
     if args.bindings:
         for fname, content in contents.items():
             warnings += check_bindings(content, fname)
@@ -322,6 +327,9 @@ def main():
                     for e in errors]
         findings += [{"level": "WARN", "rule": "R2", "file": "", "line": 0, "msg": w,
                       "fix": ""} for w in warnings]
+        for item in findings:
+            if where := locations.get(item["msg"]):
+                item["file"], item["line"] = where
         print(json.dumps({"ok": not errors, "findings": findings,
                           "summary": {"total": len(findings), "fail": len(errors),
                                       "warn": len(warnings)},

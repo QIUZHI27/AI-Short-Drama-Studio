@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.4.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.5.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
@@ -43,7 +43,7 @@ python scripts/studio.py status examples/demo-v3
 python scripts/studio.py check examples/demo-v3
 ```
 
-`status` 显示进度和下一步。`check` 核对分镜、素材引用和剧本，示例应显示 **全部通过（3 项）**。
+`status` 显示进度和下一步。`check` 核对分镜、素材引用和剧本，示例应有 **3 项通过**。提醒会保留，方便回看。
 
 在 PowerShell 或 Bash 中执行以下命令，将技能装到当前用户的 Agents 目录。第一行预览差异，第二行执行安装。更新已有技能时会先备份，默认保留目标独有文件。
 
@@ -51,6 +51,21 @@ python scripts/studio.py check examples/demo-v3
 python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio" --dry-run
 python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 ```
+
+## 接着做已有作品
+
+在对话中给出作品目录，可以直接说“第 2 集做到哪了”“哪些任务还没回执”或“还有哪些镜头没审”。这些查询只读取现有记录，不发起生成。
+
+以下命令从 v4.5.0 起可用。在技能根目录运行，把 `作品目录` 替换为实际路径。
+
+| 现在想做什么 | 可直接试的命令 | 会看到什么 |
+|---|---|---|
+| 只看下一步 | `python scripts/studio.py status "作品目录" --brief` | 推荐动作、原因、文件位置与下一条命令 |
+| 专心修第 2 集 | `python scripts/studio.py check "作品目录" --episode 2 --brief` | 本集稿件和清单的失败位置，也会检查共用素材、连续性和任务回执 |
+| 把进度交给同事 | `python scripts/studio.py board "作品目录" --check` | 打开 `.studio/board.html`，按制作状态筛选。即使检查失败也会生成看板 |
+| 定稿前核对 | `python scripts/studio.py board "作品目录" --require-review` | 全项目检查加逐镜验收记录。仅生成本地快照，不会对外发布 |
+
+看板是离线快照，作品有改动时请重新生成。短剧、短片按产物显示十段进度。复刻请用 `board "作品目录"` 查看七步记录，`--require-review` 不适用。切片确认、整片与逐片审核仍由用户在外部技能中完成。详见[接续与检查](references/studio-workflow.md#二十段与产物)。
 
 ## 做一条能核对商品证据的带货短片
 
