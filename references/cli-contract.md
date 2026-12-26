@@ -148,7 +148,8 @@ elif rc in (0, 1):
 |---|---|---|
 | `studio.py status` | 有 | 十段进度、焦点段、成本、影响面 |
 | `commerce.py` 全部子命令 | 有 | [单品带货](commerce-video.md)。`check --stage script/generate/render/release/auto` 任选一个阶段。按 `ok` 和 `state` 判定，`ready` 仅指所选阶段。写入命令缺省预览，传 `--apply` 才写入。未通过或待批准退出 1，参数错误退出 2 |
-| `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。输出 `results[]` |
+| `studio.py check` | 有 | 按项目产物选检查项。有连续性台账时核对分镜与跨镜状态，有任务台账时核对生成输入。定稿可加 `--require-review`，输出 `results[]` |
+| `review_ledger.py gate` | 有 | 逐镜验收。返回 `ok`、`expected`、`reviewed`、`bad_lines`、`findings` 和 `summary`，不含审片备注 |
 | `continuity.py init/check/history/brief/refresh` | 有 | 建模板、检查、按实体查询、提取单镜要点、人工核准后更新单镜指纹 |
 
 ### 查询 / 生成类
@@ -156,7 +157,8 @@ elif rc in (0, 1):
 | 脚本 | `--json` | 说明 |
 |---|---|---|
 | `impact_graph.py query` | 有 | 改稿影响面（素材 → 镜 → 段） |
-| `task_ledger.py report/recover` | 有 | 成本汇总 / 未回执清单 |
+| `task_ledger.py report/recover` | 有 | 成本汇总、当前待回执和已被替换的未核销任务 |
+| `task_ledger.py submit/result/cancel/settle` | 有 | 单次登记回执。可加 `--request-id` 让同一操作安全重放 |
 | `generation_trace.py preview/show/verify` | 有 | 预检输入、回看历史、复查当前来源与产物。默认隐藏提示词正文 |
 | `prompt_compiler.py compile` | 有 | 从意图和目标编译模型专用稿，默认隐藏原文。仅传 `--output` 时新建规格 |
 | `media_qc.py inspect/verify` | 有 | 本地技术与语义证据、回看页和原片核对。不会自动登记人工结论 |
@@ -211,6 +213,8 @@ python scripts/qa_batch.py "作品/07_分镜/第1集/视频段" --report-json
 |---|---|---|
 | `task_ledger.py submit` | 该镜已有运行中任务，拒绝重复提交 | **不要重试**（会重复计费）。先 `result` 或 `cancel`，确需重提加 `--force` |
 | `task_ledger.py result/cancel` | 该镜已结束，拒绝重复回执和重复记账 | 先核对最近一次提交。未提交的镜号返回 2 |
+| `task_ledger.py settle` | 尝试号没有对应的被替换在途任务，或已核销 | 先查 `recover`。当前任务仍用 `result` 或 `cancel` |
+| 任一任务写入命令 | 请求号已用于其他操作、镜头或内容 | 核对原始请求。禁止换号绕过冲突或再次向平台发单 |
 | `novel_index.py candidates` | 内部断言失败（输出混入创作词） | 属内部错误，上报不重试 |
 | `concat_clips.py` | 待拼接段的参数与基准不一致，拒绝拼接 | **不要重试**。先统一生成参数重出该段，或加 `--reencode-mismatch` |
 
@@ -224,10 +228,13 @@ python scripts/qa_batch.py "作品/07_分镜/第1集/视频段" --report-json
 
 - `impact_graph`、`novel_index`、`task_ledger`、`measure_ref`、`manifest`、`review_ledger`、`prompt_eval`、`generation_trace`、`blind_review` 与 `continuity` 无参时退出 2。
 - `studio.py check --jobs N` 支持 1 到 8，默认 4，仅并发执行只读子检查。设为 1 时逐文件独立执行。并发模式下 `check_worker.py` 在每批最多 32 项的范围内复用检查进程。独立进程及每批均限时 180 秒。超时保留已完成的回执，当前项记 124，剩余项逐件复查。结果按计划顺序返回。JSON 与退出码矛盾记 4，父命令仍汇总所有结果。复刻项目由外部工作流审核，`--json` 返回 `skipped=true`、`ok=null` 和零项汇总，退出 0 不代表验收通过。
-- `task_ledger.py recover --json` 提供 `pending`、`pending_shots`、`tasks`、`bad_lines`，支持 `--unit` 筛选。任务以集号和镜号为键。自动化调用时，保存 `submit` 打印的 `--attempt N`，原样传给 `result` 或 `cancel`。序号不符返回 3，避免迟到回执误关新任务。仅未追踪的旧任务允许省略此参数。积分必须是非负有限数。
+- `task_ledger.py recover --json` 提供当前任务的 `pending`、`pending_shots`、`tasks`，被在途重提替换的未核销尝试单列在 `superseded[]`。支持 `--unit`，`bad_lines` 始终统计整个文件。沿用 `submit` 返回的 `attempt` 传给 `result` 或 `cancel`。序号不符返回 3。带输入快照、请求号或同镜在途替换历史时必须传序号，缺少则返回 2。积分必须是非负有限数。
+- 四种登记的 `--request-id` 按作品唯一，首位为 ASCII 字母或数字，后续可含点、下划线和短横线，总长 1 至 64。一次操作一个号，与平台或计划的 `--job-id` 分开。重试须保留原号和相同的业务字段，追踪任务还会重读原规格或原片确认摘要。新写返回 `appended=true, replayed=false`，重放返回 `appended=false, replayed=true` 和原始序号，均退出 0。重放不触发生成、不代表新的预算授权。无请求号时沿用原来的重复登记保护。
+- 写入回执的 `--json` 提供 `ok`、`event` 和 `appended`，成功时另有 `unit`、`shot`、`attempt`、`replayed` 及适用的编号、费用和指纹。命令进入业务处理后拒绝写入时包含 `exit` 和 `error`。读写错误退出 4，`appended=null` 表示无法断定是否已写入。先恢复文件访问、核对账本和平台，再用原号重放本地登记。命令行语法错误由参数解析器退出 2，不保证输出 JSON。
 - `task_ledger.py report --json` 保留 `spent`（成功积分）、`wasted`（失败积分）和 `waste_ratio`（失败/成功，成功为零时沿用 0）。`cancelled_credits` 单列取消后实际扣除的积分。`total_credits` 汇总成功、失败、取消三项，`waste_share` 表示失败积分占总消耗的比例。无费用取消用 `cancel`，已扣费用 `result --status cancelled --actual-credits 实耗`。按集统计 `by_unit[].retry_ratio`，分子为提交多次的不同镜头数，分母为该集有提交记录的镜头数。严格超过 10% 的集列入 `over_budget_units`。重复、过期或无对应提交的回执计入 `bad_lines`，不覆盖当前状态。
 - `estimate_cost.py` 目录扫描会排除 history、废弃、云端密钥及派生目录。候选 JSON 读取失败或分镜结构损坏时退出 1，`--json` 输出 `ok=false` 和 `errors[]`，不出不完整的报价。非正时长、负数或非有限重试比例退出 2。
 - `impact_graph.py build` 检出同集跨文件同镜号时使用 `集号/文件名/镜号` 区分并写入 `warnings`，视频段归属须核对。输入损坏导致构建失败时保留旧索引，需修复并重建后再使用。
+- `settle --attempt N --status success|failed|cancelled --actual-credits 积分` 仅补旧尝试的费用。全局与各集的 `unsettled_superseded` 为剩余待核销次数，非零时汇总只有已知实耗。旧尝试保留 `status=superseded`，核销后另有 `settled_status`。失败与成功积分的比值溢出时 `waste_ratio=null`。含重复键、非有限数字、无法编码的字符串或费用累加溢出的坏行不会关闭任务。切勿让忽略请求号或不认识 `settle` 的旧版读写同一本账。
 - `review_ledger.py gate` 逐集枚举，缺清单的集按视频段补查。账本含无法识别的行时需先核对。空清单、同批混用脚本版本不能通过 `manifest.py verify`，`set --shot` 只接受精确匹配或唯一前缀。
 - `state_io.py` 是内部模块。任务、验收账本和分镜清单写入时在同目录保留 `.<文件名>.lock`，操作系统在进程关闭时释放锁。请勿在写入过程中移除锁文件。仅保证遵守该协议的本地写入者互斥，跨主机共享目录需要另行验证。
 
@@ -240,7 +247,8 @@ python scripts/qa_batch.py "作品/07_分镜/第1集/视频段" --report-json
 
 - `generation_trace.py preview 项目 --input-spec 规格 --json` 提供 `input_sha256`。用 `task_ledger.py submit` 传同一份 `--input-spec` 和可选的 `--expect-input-sha`。指纹改变、同镜降级、追踪账本冲突返回 3，不能自动重提。实际回执传 `--attempt N`，成功还需 `--artifact`，缺失返回 2。
 - `generation_trace.py verify 项目 --json` 返回 `checked`、`skipped` 和 `findings`。输入或产物不符返回 1。加 `--require-trace` 时无任务或跳过旧镜也返回 1。`show 项目 --unit 集号 --shot 镜号 [--attempt N]` 可回看历史。仅在私密环境使用 `--include-content`。
-- `review_ledger.py mark 项目 --shot 集号/镜号 --attempt N` 关联指定成功回执。`gate` 检查最新回执、对应审片和生成输入。未审、暂定、失败或输入不符均返回 1。
+- `review_ledger.py mark 项目 --shot 集号/镜号 --attempt N` 关联指定成功回执。`gate` 检查最新回执、对应审片和生成输入。未审、暂定、失败或输入不符均返回 1。审片记录齐备后才核对大文件，最终以 `ok` 为准。`R01` 无可审镜头，`R02` 审片缺口，`R03` 损坏或冲突行，`R04`、`G08` 和 `G09` 表示检查期间账本或已读取文件变化。仅单独调用 `gate` 且明确核实没有可审内容时才可选择 `--allow-empty`。
+- `studio.py check 项目 --require-review --json` 将逐镜门禁并入检查，复用同一次任务核对。即使搭配 `--incremental`，门禁也会重跑。普通 `check` 不强制创作中途补审。复刻项目须走外部双轨审核，指定此选项退出 2。
 - `prompt_eval.py run 样本 --json` 按 `by_split` 和 `by_rule` 输出误报漏报。标注不同返回 1，样本结构错误返回 2。`report 项目 --json` 输出 `attempts`、`revisions`、`by_symptom` 和 `metrics`，关联损坏时 `metrics=null` 并返回 1。没有真实样本会警告，退出 0 只说明报告计算完成。
 
 ### 改稿、盲评和模型检查

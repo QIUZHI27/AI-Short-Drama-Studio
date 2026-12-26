@@ -1,6 +1,7 @@
 """本地项目的 JSON 快照和 JSONL 事件。仅使用标准库，不提供 CLI。"""
 import errno
 import json
+import math
 import os
 import stat
 import tempfile
@@ -14,15 +15,58 @@ else:
     import fcntl
 
 
+def _unique_keys(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("含重复 JSON 键")
+    return obj
+
+
+def _finite(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("含非有限数字")
+    return value
+
+
+def strict_json(text: str):
+    """拒绝同名字段、非有限数和无法编码为 UTF-8 的孤立代理码。"""
+    data = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_finite, parse_float=_finite)
+    if "\\ud" in text or "\\uD" in text:
+        # json.loads 可以接受单独的 \ud800，直到回执写 stdout 才出错。正常代理对和转义的反斜线保留。
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
+    return data
+
+
+def file_revision(path: Path):
+    """同一次只读检查前后比较，识别文件新建、删除、替换和追加。其他 I/O 错误由调用方处理。"""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def watch_file(path: Path, cache):
+    """在本次核对中保留文件读前版本。值为 None 表示只登记版本，尚未计算内容摘要。"""
+    if cache is not None:
+        cache.setdefault((path, file_revision(path)), None)
+    return path
+
+
 def commerce_project(root: Path):
     """计划遗失或标记被移除时仍走带货校验，不退回按分镜登记。"""
     if os.path.lexists(root / "02_项目/commerce"):
         return True
     try:
-        cfg = json.loads((root / "studio.json").read_text(encoding="utf-8-sig"))
-        return isinstance(cfg, dict) and cfg.get("profile") == "commerce"
-    except (ValueError, OSError, RecursionError):
+        cfg = strict_json((root / "studio.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(cfg, dict):
+            raise TypeError("studio.json 须为对象")
+    except FileNotFoundError:
         return False
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("studio.json 无法确认项目类型") from exc
+    return cfg.get("profile") == "commerce"
 
 
 @contextmanager
@@ -121,8 +165,8 @@ def append_jsonl(path: Path, event: dict):
         os.fsync(f.fileno())
 
 
-def read_jsonl(path: Path, valid, consume=list):
-    """逐物理行解码，返回消费结果和坏行数。consume 在文件关闭前完成遍历。"""
+def read_jsonl(path: Path, valid, consume=list, *, on_decode_error=None):
+    """逐物理行解码，返回消费结果和坏行数。解码失败回调只做诊断，绝不向消费方传递坏行。"""
     bad = 0
 
     def rows(stream):
@@ -131,9 +175,11 @@ def read_jsonl(path: Path, valid, consume=list):
             if not raw.strip():
                 continue
             try:
-                event = json.loads(raw.decode("utf-8-sig"))
+                event = strict_json(raw.decode("utf-8-sig"))
             except (UnicodeDecodeError, ValueError, RecursionError):
                 bad += 1
+                if on_decode_error is not None:
+                    on_decode_error(raw)
                 continue
             if isinstance(event, dict) and valid(event):
                 yield event

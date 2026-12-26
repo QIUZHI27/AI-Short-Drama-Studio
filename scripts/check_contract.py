@@ -19,6 +19,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from .state_io import strict_json
+else:
+    from state_io import strict_json
+
 # I1：这些脚本无参时必须 exit 2
 NOARG_MUST_BE_2 = [
     "check_scene_plates", "gen_scene_sheet", "validate_storyboard", "check_refs",
@@ -29,6 +34,19 @@ NOARG_MUST_BE_2 = [
 ]
 
 DEMO = "examples/demo-v3"
+
+# 在独立的临时项目串行执行。每项依次指定操作、参数、回执序号和是否重放。
+WRITE_CASES = {
+    "ledger submit": ("submit", ["--request-id", "A1"], 1, False),
+    "ledger replay": ("submit", ["--request-id", "A1"], 1, True),
+    "ledger replace": ("submit", ["--request-id", "A2", "--force"], 2, False),
+    "ledger settle": ("settle", ["--request-id", "S1", "--attempt", "1",
+                                 "--status", "cancelled", "--actual-credits", "0.5"], 1, False),
+    "ledger result": ("result", ["--request-id", "R2", "--attempt", "2",
+                                 "--status", "failed", "--actual-credits", "2"], 2, False),
+    "ledger retry": ("submit", ["--request-id", "A3"], 3, False),
+    "ledger cancel": ("cancel", ["--request-id", "C3", "--attempt", "3"], 3, False),
+}
 
 # I2：这些调用在 exit 0/1 时必须输出可解析 JSON
 JSON_CALLS = [
@@ -66,6 +84,11 @@ JSON_CALLS = [
                                   "--input-spec", "spec.json", "--json"]),
     ("generation_trace profile", ["generation_trace.py", "preview", "{sample}",
                                   "--input-spec", "wan.json", "--symptom", "F19", "--use-feedback", "--json"]),
+    *((name, ["task_ledger.py", cmd, "{sample}/ledger", "--unit", "本片", "--shot", "A", *flags, "--json"])
+      for name, (cmd, flags, _, _) in WRITE_CASES.items()),
+    ("ledger totals", ["task_ledger.py", "report", "{sample}/ledger", "--json"]),
+    ("review empty", ["review_ledger.py", "gate", "{sample}/ledger", "--json"]),
+    ("studio review", ["studio.py", "check", "{sample}/ledger", "--require-review", "--json"]),
 ]
 
 
@@ -98,6 +121,7 @@ def check_repo(root):
     # 每次为索引查询与空清单建立隔离样本，避免因缺文件 exit 2 而跳过契约。
     with tempfile.TemporaryDirectory(prefix="cli_contract_") as tmp:
         sample = Path(tmp)
+        (sample / "ledger").mkdir()
         (sample / "_impact.json").write_text('{"assets": {}, "scenes": {}}', encoding="utf-8")
         (sample / "_manifest.json").write_text('{"shots": []}', encoding="utf-8")
         (sample / "_continuity.json").write_text(json.dumps({
@@ -138,11 +162,30 @@ def check_repo(root):
                 add("FAIL", "I2", f"{label}: 样本未执行完成，exit={rc}", "核对命令参数和样本目录")
                 continue
             try:
-                payload = json.loads(stdout)
-            except ValueError:
+                payload = strict_json(stdout)
+            except (ValueError, RecursionError):
                 add("FAIL", "I2", f"{label}: exit={rc} 但输出不可解析为 JSON",
                     "给该脚本的 --json 分支补结构化输出，或把早期 return 包进 JSON")
                 continue
+            if label in WRITE_CASES:
+                event, flags, attempt, replay = WRITE_CASES[label]
+                if (rc or not isinstance(payload, dict) or payload.get("ok") is not True
+                        or payload.get("event") != event or payload.get("request_id") != flags[1]
+                        or type(payload.get("attempt")) is not int or payload["attempt"] != attempt
+                        or payload.get("replayed") is not replay or payload.get("appended") is not (not replay)):
+                    add("FAIL", "I2", f"{label} 回执错误", "核对请求号、写入标记和尝试序号")
+            if label == "ledger totals" and (rc or not isinstance(payload, dict)
+                    or payload.get("total_credits") != 2.5 or payload.get("unsettled_superseded") != 0
+                    or payload.get("pending") != 0 or payload.get("bad_lines") != 0):
+                add("FAIL", "I2", "旧任务核销或重放后账目不符", "核对终态及累计费用")
+            if label in ("review empty", "studio review"):
+                rows = payload.get("results") if label == "studio review" and isinstance(payload, dict) else [payload]
+                if (rc != 1 or not isinstance(payload, dict) or payload.get("ok") is not False
+                        or not isinstance(rows, list) or not any(
+                            isinstance(row, dict) and row.get("ok") is False and isinstance(row.get("findings"), list)
+                            and any(isinstance(f, dict) and f.get("rule") == "R01" for f in row["findings"])
+                            for row in rows)):
+                    add("FAIL", "I2", f"{label} 空项目未正确阻止放行", "核对视觉验收条件与退出码")
             if label == "prompt_eval calibrate" and (rc != 1 or not isinstance(payload, dict)
                                                      or payload.get("by_split") != {}):
                 add("FAIL", "I2", "无实际审片时不能发布校准分组指标", "检查空样本分支")
@@ -234,20 +277,26 @@ def selftest():
         # 假绿脚本：无参 exit 0
         (scripts / "fakegreen.py").write_text(
             'import sys\nsys.exit(0)\n', encoding="utf-8")
+        (scripts / "duplicate.py").write_text(
+            """print('{"ok":false,"ok":true}')\n""", encoding="utf-8")
 
         # 直接调 check_repo 的 I1 部分（用临时清单）
         old1, old2 = NOARG_MUST_BE_2[:], JSON_CALLS[:]
         try:
             NOARG_MUST_BE_2[:] = ["good", "fakegreen"]
-            JSON_CALLS[:] = []
+            JSON_CALLS[:] = [("valid", ["good.py", "case", "--json"]),
+                             ("ambiguous", ["duplicate.py", "--json"]),
+                             ("ledger submit", ["good.py", "case", "--json"])]
             fs = check_repo(tmp)
             assert any(x["rule"] == "I1" and "fakegreen" in x["msg"] for x in fs), fs
-            assert not any("good" in x["msg"] for x in fs), fs
+            assert any(x["rule"] == "I2" and "ambiguous" in x["msg"] for x in fs), fs
+            assert any(x["rule"] == "I2" and "ledger submit" in x["msg"] for x in fs), fs
+            assert len(fs) == 3, fs
         finally:
             NOARG_MUST_BE_2[:] = old1
             JSON_CALLS[:] = old2
 
-        print("selftest PASS（I1 检出假绿且不误报合规脚本）")
+        print("selftest PASS（I1 假绿、I2 重复键和缺项回执均被检出，合规脚本通过）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return 0

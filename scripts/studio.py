@@ -10,7 +10,7 @@
 用法:
     python studio.py init <项目目录> [--title 标题] [--episodes N] [--aspect 9:16] [--model seedance-2.5]
     python studio.py status <项目目录> [--json] [--impact @素材名]
-    python studio.py check <项目目录> [--jobs 1..8] [--incremental] [--json]
+    python studio.py check <项目目录> [--jobs 1..8] [--incremental] [--require-review] [--json]
     python studio.py board <项目目录> [--out 看板.html]
     python studio.py selftest
 
@@ -50,9 +50,9 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .state_io import write_json
+    from .state_io import file_revision, strict_json, write_json
 else:
-    from state_io import write_json
+    from state_io import file_revision, strict_json, write_json
 
 HERE = Path(__file__).resolve().parent
 STUDIO_NAME = "studio.json"
@@ -376,7 +376,7 @@ def load_config(root: Path):
     f = root / STUDIO_NAME
     if f.is_file():
         try:
-            data = json.loads(f.read_text(encoding="utf-8-sig"))
+            data = strict_json(f.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict) or data.get("form", "drama") not in FORMS:
                 raise ValueError("需要 JSON 对象，form 仅支持 drama / short / replica")
             cfg.update(data)
@@ -384,7 +384,7 @@ def load_config(root: Path):
                 cfg[key] = int(cfg[key] or 0)
             if cfg.get("scene_plate") and not isinstance(cfg["scene_plate"], str):
                 raise ValueError("scene_plate 须为路径字符串")
-        except (ValueError, TypeError, OverflowError, OSError) as exc:
+        except (ValueError, TypeError, OverflowError, OSError, RecursionError) as exc:
             raise ConfigError(f"请先修复 {f}：{exc}") from exc
     else:
         cfg["form"] = detect_form_by_dirs(root) or "drama"
@@ -1154,7 +1154,7 @@ def load_novel_index(root: Path):
         return None
 
 
-def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=()):
+def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(), require_review=False):
     root = root.resolve()
     cfg = load_config(root) if cfg is None else cfg
     form = cfg.get("form") or "drama"
@@ -1233,7 +1233,14 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=())
         checks.append(("continuity 跨镜连续性",
                        [py, str(HERE / "continuity.py"), "check", str(root), "--json"]))
 
-    if (root / "_tasks.jsonl").is_file():
+    if require_review:
+        # 逐镜验收包含生成输入与回执核对，不能并行再读另一版本的任务台账。
+        review_index = len(checks)
+        ledgers = (root / "_tasks.jsonl", root / "_review_ledger.jsonl")
+        before_review = tuple(map(file_revision, ledgers))
+        checks.append(("review_ledger 逐镜视觉验收",
+                       [py, str(HERE / "review_ledger.py"), "gate", str(root), "--json"]))
+    elif (root / "_tasks.jsonl").is_file():
         checks.append(("generation_trace 生成输入与回执",
                        [py, str(HERE / "generation_trace.py"), "verify", str(root), "--json"]))
 
@@ -1269,6 +1276,13 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=())
     else:
         results = _execute_checks(root, checks, jobs)
 
+    # 视觉子进程可能早于其他检查结束。汇总时不能继续返回已被撤回的通过回执。
+    if require_review and results[review_index]["ok"] and before_review != tuple(map(file_revision, ledgers)):
+        msg = "联合检查期间任务或审片账本发生变化，请重新验收"
+        failed = _failed(checks[review_index][0], 1, msg)
+        failed["findings"].append({"level": "FAIL", "rule": "R04", "msg": msg, "file": "", "line": 0,
+                                   "fix": "待任务和审片登记完成后重新检查"})
+        results[review_index] = failed
     passed = sum(1 for r in results if r["ok"])
     return {"project": str(root), "results": results,
             "ok": bool(results) and passed == len(results),
@@ -1370,8 +1384,8 @@ def _child_result(name, cmd, code, stdout, stderr):
     findings = []
     if "--json" in cmd and code in (0, 1):
         try:
-            data = json.loads(stdout)
-        except ValueError:
+            data = strict_json(stdout)
+        except (ValueError, RecursionError):
             data = None
         if (not isinstance(data, dict) or not isinstance(data.get("findings"), list)
                 or any(not isinstance(f, dict) for f in data["findings"])
@@ -2080,6 +2094,7 @@ def cmd_status(args):
 def cmd_check(args):
     root = Path(args.root).resolve()
     incremental = getattr(args, "incremental", False)
+    require_review = getattr(args, "require_review", False)
     if not root.is_dir():
         print(f"项目目录不存在：{root}")
         return 2
@@ -2089,6 +2104,9 @@ def cmd_check(args):
     has_cfg = (root / STUDIO_NAME).is_file()
     if cfg.get("form") == "replica" or (
             not has_cfg and cfg.get("form") != "short" and detect_replica(root)):
+        if require_review:
+            print("复刻使用外部技能的双轨审核，不能用 --require-review 代替", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps({"project": str(root), "form": "replica", "skipped": True,
                               "ok": None, "results": [],
@@ -2104,7 +2122,7 @@ def cmd_check(args):
         print("切片质量、一采像不像、接缝是否达标由外部技能与人工审核判定。")
         return 0
     res = run_check(root, jobs=getattr(args, "jobs", 4), cfg=cfg, incremental=incremental,
-                    media_reports=getattr(args, "media_report", ()))
+                    media_reports=getattr(args, "media_report", ()), require_review=require_review)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -2736,6 +2754,8 @@ def main():
     p_check.add_argument("--json", action="store_true")
     p_check.add_argument("--incremental", action="store_true",
                          help="在 .studio 下缓存可复用的成功检查，默认只读全量检查")
+    p_check.add_argument("--require-review", action="store_true",
+                         help="定稿前要求逐镜视觉验收通过，连同生成输入一起核对，不复用缓存")
     p_check.add_argument("--media-report", action="append", default=[],
                          help="复核关联当前生成回执的实片报告 SHA-256，可重复，不重新推理")
     p_check.add_argument("--jobs", type=int, choices=range(1, 9), default=4,

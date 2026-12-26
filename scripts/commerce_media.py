@@ -47,9 +47,9 @@ def _digest(value):
     return hashlib.sha256(trace._canonical(value)).hexdigest()
 
 
-def _hash(root, path):
+def _hash(root, path, *, _cache=None):
     _check(trace._file(root, path).stat().st_nlink == 1, "媒体文件须为项目内独立文件")
-    return trace.hash_file(root, path)
+    return trace.hash_file(root, path, _cache=_cache)
 
 
 def _paths(key):
@@ -79,7 +79,7 @@ def _seconds(value):
 
 
 @_public
-def edit_list(root: Path, data: dict) -> dict:
+def edit_list(root: Path, data: dict, *, _cache=None) -> dict:
     """只读生成剪辑单。按累计时间对齐输出帧边界，不调用 FFmpeg。"""
     root = root.resolve(strict=True)
     plan = data["plan"]
@@ -95,7 +95,7 @@ def edit_list(root: Path, data: dict) -> dict:
         _check(item and item["role"] in roles, "素材缺失或角色与镜头不符")
         if asset_id not in sources:
             name = trace.relative_path(item["path"])
-            _check(_hash(root, name) == item["sha256"], "源素材指纹已变化")
+            _check(_hash(root, name, _cache=_cache) == item["sha256"], "源素材指纹已变化")
             sources[asset_id] = {"path": name, "sha256": item["sha256"], "role": item["role"]}
             if "expected_video" in item:
                 sources[asset_id]["expected_video"] = item["expected_video"]

@@ -25,7 +25,7 @@
   python scripts/review_ledger.py status <项目目录>
 
   # 定稿门禁：有未审阅的镜头则 exit 1，不生成任何东西
-  python scripts/review_ledger.py gate <项目目录>
+  python scripts/review_ledger.py gate <项目目录> [--json]
 
 数据落 <项目目录>/_review_ledger.jsonl（追加写、事件溯源，不覆盖历史）。
 
@@ -44,11 +44,29 @@ from pathlib import Path
 
 if __package__:
     from . import generation_trace, task_ledger
-    from .state_io import append_jsonl, read_jsonl, source_files, write_lock
+    from .manifest import shot_unit
+    from .state_io import (
+        append_jsonl,
+        file_revision,
+        read_jsonl,
+        source_files,
+        strict_json,
+        watch_file,
+        write_lock,
+    )
 else:
     import generation_trace
     import task_ledger
-    from state_io import append_jsonl, read_jsonl, source_files, write_lock
+    from manifest import shot_unit
+    from state_io import (
+        append_jsonl,
+        file_revision,
+        read_jsonl,
+        source_files,
+        strict_json,
+        watch_file,
+        write_lock,
+    )
 
 LEDGER_NAME = "_review_ledger.jsonl"
 VERDICTS = ("pass", "fail", "provisional")
@@ -67,7 +85,8 @@ def ledger_path(project: Path) -> Path:
 
 def _valid_event(ev):
     if not (isinstance(ev.get("shot"), str) and ev["shot"].strip()
-            and ev.get("verdict") in VERDICTS and isinstance(ev.get("ts", ""), str)):
+            and ev.get("verdict") in VERDICTS and isinstance(ev.get("ts", ""), str)
+            and all(ev.get(k) is None or isinstance(ev[k], str) for k in ("reviewer", "note"))):
         return False
     if "attempt" not in ev:
         return not any(k in ev for k in ("input_sha256", "artifact_sha256", "symptoms",
@@ -216,13 +235,7 @@ def cmd_mark(args):
     return 0
 
 
-def _unit(folder: Path):
-    if folder.name == "分镜" and folder.parent.name.startswith("第") and folder.parent.name.endswith("集"):
-        return folder.parent.name
-    return folder.name
-
-
-def expected_shots(project: Path, tracked_files=()):
+def expected_shots(project: Path, tracked_files=(), tracked=(), *, _cache=None):
     """从分镜目录推断应该审阅哪些镜。
 
     每集优先读 _manifest.json（生成清单，最权威）；没有则扫视频段目录。
@@ -237,14 +250,15 @@ def expected_shots(project: Path, tracked_files=()):
                 clips.append(manifest)
             continue
         try:
-            data = json.loads(manifest.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
+            data = strict_json(watch_file(manifest, _cache).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"无法读取审阅清单 {manifest}：{exc}") from exc
         folder = manifest.parent
         if folder.name == "视频段":
             folder = folder.parent
         if not isinstance(data, dict):
             raise ValueError(f"审阅清单格式无效：{manifest}")
+        seen = set()
         for key in ("segments", "shots", "clips"):
             items = data.get(key, [])
             if not isinstance(items, list):
@@ -252,32 +266,47 @@ def expected_shots(project: Path, tracked_files=()):
             for item in items:
                 if not isinstance(item, dict):
                     raise ValueError(f"审阅清单条目格式无效：{manifest}")
-                sid = item.get("id") or item.get("shot") or item.get("name")
-                if not sid:
-                    raise ValueError(f"审阅清单缺镜号：{manifest}")
-                shots.add(f"{_unit(folder)}/{sid}")
+                sid = item.get("shot") or item.get("id") or item.get("name")
+                if type(sid) not in (str, int) or not str(sid).strip() or str(sid) in seen:
+                    raise ValueError(f"审阅清单镜号缺失、无效或重复：{manifest}")
+                seen.add(str(sid))
+                unit = shot_unit(project, folder, str(sid), tracked)
+                shots.add(f"{unit}/{sid}")
                 covered.add(folder)
     # 按集回退，避免一集有清单时漏掉其他集的视频。
     for f in clips:
         folder = f.parent.parent
         # 追踪回执已给出逻辑镜号。A-v1、A-v2 不能被按文件主名重复算作两镜。
         if folder not in covered and f not in tracked_files:
-            shots.add(f"{_unit(folder)}/{f.stem}")
+            shots.add(f"{shot_unit(project, folder, f.stem, tracked)}/{f.stem}")
     return sorted(shots)
 
 
 def analyze(project: Path, *, verify_files=True):
-    """返回 (expected, state, gaps)。gaps = 未审阅 或 最后判定为 fail。"""
-    rows, invalid = task_ledger.history(project)
-    latest = {shot_id(row): row for row in rows}
-    events, bad = load_events(project)
-    bad += invalid
-    state = fold(e for e in events if "attempt" not in e or e["shot"] not in latest
-                 or e["attempt"] == latest[e["shot"]]["attempt"])
+    """返回应审镜头、当前审片、缺口和异常行数。"""
+    return _analyze(project, task_ledger.snapshot(project), verify_files=verify_files)
+
+
+def _analyze(project, tasks, *, verify_files, _cache=None):
+    latest = {shot_id(row): row for row in tasks.latest.values()}
+    if len(latest) != len(tasks.latest):
+        raise ValueError("集号与镜号拼接后有歧义，无法确认审片对象")
+    reviewed = set()
+
+    def current(events):
+        for event in events:
+            sid = event["shot"]
+            if "attempt" in event:
+                reviewed.add(sid)
+                if sid in latest and event["attempt"] != latest[sid]["attempt"]:
+                    continue
+            yield event
+
+    state, bad = load_events(project, lambda events: fold(current(events)))
+    bad += tasks.bad_lines
     tracked = {k for k, r in latest.items() if r["trace"]}
-    files = {project / r["artifact"] for r in rows if r["trace"] and r["artifact"]}
-    expected = sorted(set(expected_shots(project, files)) | tracked |
-                      {e["shot"] for e in events if "attempt" in e})
+    files = {project / path for path in tasks.artifacts}
+    expected = sorted(set(expected_shots(project, files, tasks.latest, _cache=_cache)) | tracked | reviewed)
     gaps = []
     for sid in expected:
         e = state.get(sid)
@@ -335,51 +364,65 @@ def cmd_status(args):
     return 0
 
 
+def gate(project: Path, *, allow_empty=False):
+    """按同一批任务对照审片和成片。只读，不独占写锁，也不沿用上次审核结果。"""
+    review_before = file_revision(ledger_path(project))
+    tasks = task_ledger.snapshot(project)
+    hashes = {}
+    expected, _, gaps, bad = _analyze(project, tasks, verify_files=False, _cache=hashes)
+    findings = []
+
+    def fail(rule, message, fix):
+        findings.append({"level": "FAIL", "rule": rule, "file": LEDGER_NAME, "line": 0,
+                         "msg": message, "fix": fix})
+
+    if not expected and not allow_empty:
+        fail("R01", "无法枚举应审阅的镜头，门禁不放行",
+             "检查清单或视频段目录。确认确实无可审内容时才可使用 --allow-empty")
+    for gap in gaps:
+        # 审核者和私有备注仅留在 status 与原账本，不进入可转交的机检结果。
+        fail("R02", f"{gap['shot']}：{gap['why']}", "实际审阅后使用 mark 登记，已追踪的镜头须带 --attempt N")
+    if bad:
+        fail("R03", f"账本有 {bad} 行损坏或冲突", "核对原始任务和审片记录后再验收")
+    if not findings and tasks.latest:
+        # 只核对一次最新产物。生成输入、文件摘要和清单继续由原检查器负责。
+        result = generation_trace.verify(project, _snapshot=tasks, _cache=hashes)
+        findings.extend(result["findings"])
+    elif not findings and generation_trace.files_changed(hashes):
+        fail("G09", "核对期间清单发生变化", "请等待文件稳定后重新核对")
+    if (review_before != file_revision(ledger_path(project)) or tasks.changed()) and not any(
+            f["rule"] == "G08" for f in findings):
+        fail("R04", "验收期间任务或审片账本发生变化，本次结果已失效", "等待登记结束后重新验收")
+    failures = sum(f["level"] == "FAIL" for f in findings)
+    return {"ok": failures == 0, "expected": len(expected), "reviewed": len(expected) - len(gaps),
+            "bad_lines": bad, "findings": findings,
+            "summary": {"total": len(findings), "fail": failures, "warn": len(findings) - failures}}
+
+
 def cmd_gate(args):
     project = Path(args.project)
     if not project.is_dir():
         print(f"项目目录不存在：{project}", file=sys.stderr)
         return 2
     try:
-        # 先做轻量判定。全部有批准记录后再统一核对文件，避免读取两次视频。
-        expected, state, gaps, bad = analyze(project, verify_files=False)
-    except (ValueError, OSError) as exc:
+        result = gate(project, allow_empty=args.allow_empty)
+    except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-
-    if not expected:
-        if args.allow_empty and not bad:
-            print("无法枚举应审阅的镜头，按 --allow-empty 放行")
-            return 0
-        print("无法枚举应审阅的镜头，门禁不放行")
-        print("  需要 _manifest.json（scripts/manifest.py 生成）或 视频段/ 目录")
-        print("  确认确实无可审内容时加 --allow-empty")
-        return 1
-
-    if gaps:
-        print(f"视觉验收未通过：{len(expected) - len(gaps)}/{len(expected)} 已审阅")
-        for g in gaps:
-            extra = f"（{g['note']}）" if g.get("note") else ""
-            print(f"  {g['shot']}: {g['why']}{extra}")
-        print()
-        print("实际审阅后使用 review_ledger.py mark 登记结论，已追踪的镜头须带 --attempt N")
-        return 1
-
-    if bad:
-        print(f"账本有 {bad} 行无法解析，请核对后再验收")
-        return 1
-    if any("attempt" in e for e in state.values()):
-        try:
-            result = generation_trace.verify(project)
-        except (OSError, ValueError):
-            print("生成台账无法复核，请检查项目目录和文件权限", file=sys.stderr)
-            return 4
+    except OSError:
+        print("任务或审片记录无法复核，请检查项目目录和文件权限", file=sys.stderr)
+        return 4
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
+    else:
         for finding in result["findings"]:
-            print(f"[{finding['level']} {finding['rule']}] {finding['msg']}")
-        if not result["ok"]:
-            return 1
-    print(f"视觉验收通过：{len(expected)}/{len(expected)} 已审阅")
-    return 0
+            print(f"[{finding['level']} {finding['rule']}] {finding['msg']}。{finding['fix']}")
+        if not result["expected"] and result["ok"]:
+            print("无法枚举应审阅的镜头，按 --allow-empty 放行")
+        else:
+            verdict = "通过" if result["ok"] else "未通过"
+            print(f"视觉验收{verdict}：{result['reviewed']}/{result['expected']} 已审阅")
+    return 0 if result["ok"] else 1
 
 
 def selftest():
@@ -513,6 +556,7 @@ def main():
 
     p3 = sub.add_parser("gate", help="定稿门禁")
     p3.add_argument("project")
+    p3.add_argument("--json", action="store_true", help="输出机检结论和逐镜缺口，不输出审片备注")
     p3.add_argument("--allow-empty", action="store_true",
                     help="无法枚举镜头时放行（确认确实无可审内容）")
 

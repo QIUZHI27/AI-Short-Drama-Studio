@@ -6,6 +6,7 @@ import os
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -57,9 +58,13 @@ def _safe(root, name):
     return path
 
 
+@contextmanager
 def _lock(root):
+    """任务登记持任务锁直至追加。审批和打包固定先取同一把任务锁，再取审批锁。"""
+    _safe(root, "._tasks.jsonl.lock")
     _safe(root, META + "/.approvals.jsonl.lock")
-    return state_io.write_lock(_safe(root, LOG))
+    with state_io.write_lock(_safe(root, "_tasks.jsonl")), state_io.write_lock(_safe(root, LOG)):
+        yield
 
 
 def enable(root, apply=False):
@@ -175,7 +180,10 @@ def _scope(out, latest, scope, subject, *, required=True):
         )
 
 
-def _script(root, out, now):
+def _script(root, out, now, hashes):
+    for name in ("studio.json", script.SCRIPT, script.BOARD, META + "/product.json",
+                 META + "/plan.json", META + "/offer.json"):
+        state_io.watch_file(root / name, hashes)
     cfg = script._load(root, "studio.json")
     _require(
         cfg.get("profile") == "commerce" and cfg.get("form") == "short" and cfg.get("aspect", "9:16") == "9:16",
@@ -183,7 +191,7 @@ def _script(root, out, now):
     )
     _safe(root, "_tasks.jsonl")
     try:
-        data = script.validate(root, now)
+        data = script.validate(root, now, _cache=hashes)
     except ValueError:
         out["missing"] = script.missing_materials(root)
         raise
@@ -228,10 +236,10 @@ def _script(root, out, now):
     return data
 
 
-def _preflight(root, data, out, latest):
-    tasks = jobs.prepare(root, data)
+def _preflight(root, data, out, latest, audit):
+    tasks = jobs.prepare(root, data, check=audit)
     ceiling = data["plan"].get("budget_credits")
-    money = jobs.budget(root, tasks, ceiling)
+    money = jobs.budget(root, tasks, ceiling, check=audit)
     out.update(estimated_credits=money["estimated_credits"], cost=money)
     tasks = [job for job in tasks if "borrowed" not in job]
     if tasks:
@@ -246,14 +254,14 @@ def _preflight(root, data, out, latest):
     return money
 
 
-def _render_data(root, data, out, money):
+def _render_data(root, data, out, money, audit):
     if out.get("spoken"):
         _require(
             out.get("audio_script_sha256")
             and data["plan"].get("audio_script_sha256") == out["audio_script_sha256"],
             "口播或时间轴与主音轨未核对，按当前稿重录、回听并登记 audio_script_sha256",
         )
-    jobs.bind_outputs(root, data, money)
+    jobs.bind_outputs(root, data, money, check=audit)
     # 报价仅换覆盖层，包装文案不影响渲染。音频、画面和每个引用按实物字节绑定。
     used = {r["binding"]["asset_id"] for r in data["rows"]}
     master = data["plan"].get("audio_master")
@@ -277,7 +285,8 @@ def _render_data(root, data, out, money):
         ]
     )
     out.update(render_sha256=data["render_sha256"])
-    out["edit"] = _media().edit_list(root, data)
+    # 限于本次只读核对。实际渲染前后和发布包校验各自重新读取源文件。
+    out["edit"] = _media().edit_list(root, data, _cache=audit.hashes)
 
 
 def _reports(root, data, verified):
@@ -395,9 +404,10 @@ def _release(root, data, out, latest, quick, preparing):
 def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
     out = _result(stage)
     data = None
+    hashes = {}
     try:
         _require(stage in STAGES, "未知带货阶段")
-        data = _script(root, out, now or datetime.now(UTC))
+        data = _script(root, out, now or datetime.now(UTC), hashes)
         if stage == "auto":
             if os.path.lexists(root / RELEASE) or any((root / "04_分镜/成片").glob("*.mp4")):
                 stage = "release"
@@ -406,14 +416,29 @@ def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
             else:
                 stage = "script"
             out["stage"] = stage
-        if stage != "script":
+        if stage == "script":
+            changed = trace.files_changed(hashes)
+        else:
+            state_io.watch_file(_safe(root, LOG), hashes)
+            audit = jobs.JobCheck(root, hashes=hashes)
             latest, _ = _read_approvals(root)
-            money = _preflight(root, data, out, latest)
+            money = _preflight(root, data, out, latest, audit)
             if out["ok"] and stage in ("render", "release"):
-                _render_data(root, data, out, money)
+                _render_data(root, data, out, money, audit)
                 if stage == "release":
+                    state_io.watch_file(_safe(root, RELEASE), hashes)
                     _release(root, data, out, latest, quick, preparing)
+            changed = audit.changed()
+        if changed:
+            # 废弃整份旧判断，避免调用方从失败结果中拿到旧授权、报价或选片。
+            out = _result(stage)
+            _issue(out, "EC-changed", "核对期间计划、任务、素材或审批发生变化，请重新核对", state="stale")
+            data = None
     except ERRORS as exc:
+        if data is not None:
+            # 保留补录口播所需的对稿信息，丢弃未完成核验的授权、费用和发布包。
+            diagnostic = {k: out[k] for k in ("script_ready", "spoken", "audio_script_sha256") if k in out}
+            out, data = {**_result(stage), **diagnostic}, None
         _issue(out, "EC-" + out["stage"], str(exc) or "资料或产物不完整")
     return out, data
 
@@ -432,9 +457,10 @@ def check(root, stage="script", *, quick=False, now=None):
 def estimate(root, retry=0.10):
     root = Path(root).resolve()
     out = _result("estimate")
-    data = _script(root, out, datetime.now(UTC))
-    tasks = jobs.prepare(root, data)
-    costs = jobs.budget(root, tasks, data["plan"].get("budget_credits"), retry)
+    audit = jobs.JobCheck(root)
+    data = _script(root, out, datetime.now(UTC), audit.hashes)
+    tasks = jobs.prepare(root, data, check=audit)
+    costs = jobs.budget(root, tasks, data["plan"].get("budget_credits"), retry, check=audit)
     return {**out, **costs, "shots": len(tasks), "subtotal": costs["remaining_cost"], "retry_ratio": retry}
 
 

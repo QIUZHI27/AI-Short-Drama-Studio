@@ -129,6 +129,8 @@ def evaluate_history(root, rows, bad_tasks, *, show_diff=False):
             "verdict": review.get("verdict"), "symptoms": review.get("symptoms", []),
             "checked": review.get("checked", []), "usable_seconds": review.get("usable_seconds"),
         }
+        if "settled_status" in row:
+            case["settled_status"] = row["settled_status"]
         cases.append(case)
         if sid in previous:
             prior, prior_case = previous[sid]
@@ -159,7 +161,7 @@ def evaluate_history(root, rows, bad_tasks, *, show_diff=False):
     timed = [c["usable_seconds"] for c in approved if c["usable_seconds"] is not None]
     seconds = math.fsum(timed)
     credits = math.fsum(c["credits"] for c in cases)
-    unsettled = sum(c["status"] in ("pending", "superseded") for c in cases)
+    unsettled = sum(task_ledger.unsettled(c) for c in cases)
     incomplete = unsettled or len(timed) != len(approved) or any(
         c["current"] and c["status"] == "success" and c["verdict"] not in ("pass", "fail")
         for c in cases)

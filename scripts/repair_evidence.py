@@ -14,6 +14,7 @@ if __package__:
         model_profiles,
         repair_catalog,
         review_ledger,
+        state_io,
         task_ledger,
     )
 else:
@@ -23,6 +24,7 @@ else:
     import model_profiles
     import repair_catalog
     import review_ledger
+    import state_io
     import task_ledger
 
 
@@ -44,14 +46,7 @@ def _canonical(value):
 
 def _stamp(root):
     # 校准和盲评各自读取历史，期间发生登记时丢弃本次结果。
-    stamps = []
-    for path in (task_ledger.ledger_path(root), review_ledger.ledger_path(root)):
-        try:
-            stat = path.stat()
-            stamps.append((stat.st_mtime_ns, stat.st_size))
-        except FileNotFoundError:
-            stamps.append(None)
-    return stamps
+    return tuple(state_io.file_revision(p) for p in (task_ledger.ledger_path(root), review_ledger.ledger_path(root)))
 
 
 def _review(case):
@@ -107,7 +102,7 @@ def _comparison(prior, row, cases, votes, reserved):
         "shot": f"{identifier(row['unit'])}/{identifier(row['shot'])}",
         "from": n - 1, "to": n, "before": _review(before), "after": _review(after),
         "vote": votes.get((row["unit"], row["shot"], n - 1, n), "unvoted"),
-        "added_credits": row["actual_credits"] if row["status"] not in ("pending", "superseded") else None,
+        "added_credits": None if task_ledger.unsettled(row) else row["actual_credits"],
         "status": row["status"], "eligible": reason is None, "excluded_reason": reason,
         "resolved": None, "effective": None, "symptoms_new": [], "newly_observed": [],
     }

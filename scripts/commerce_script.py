@@ -213,7 +213,7 @@ def _images(root):
                 seen.add(stem)
 
 
-def _catalog(root, product, until, now):
+def _catalog(root, product, until, now, *, _cache=None):
     for key in ("product_id", "shop_id", "sku_id", "market", "platform", "color", "spec"):
         _text(product.get(key), f"product.{key}")
     _require(product["color"] != "色", "product.color 须填写颜色名")
@@ -248,7 +248,7 @@ def _catalog(root, product, until, now):
         if role == "capture":
             _require(file.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv", ".m4v"),
                      f"{label} 需要实拍视频")
-        _require(row.get("sha256") == generation_trace.hash_file(root, path),
+        _require(row.get("sha256") == generation_trace.hash_file(root, path, _cache=_cache),
                  f"{label}.sha256 与文件不符，须重核原件")
     _images(root)
     return assets
@@ -544,7 +544,7 @@ def _rows(root, product, plan, sections, claims, assets, target, price):
     return result
 
 
-def validate(root: Path, now: datetime) -> dict:
+def validate(root: Path, now: datetime, *, _cache=None) -> dict:
     """以传入的同一时刻核对脚本、证据与完整展示窗口，不复用历史通过状态。"""
     _require(isinstance(now, datetime) and now.utcoffset() is not None, "now 须包含时区")
     try:
@@ -559,7 +559,7 @@ def validate(root: Path, now: datetime) -> dict:
         plan = _load(root, f"{META}/plan.json")
         offer = _load(root, f"{META}/offer.json", optional=True)
         start, end = _window(plan, now)
-        assets = _catalog(root, product, end, now)
+        assets = _catalog(root, product, end, now, _cache=_cache)
         _require(plan.get("sku_id") == product["sku_id"], "plan.sku_id 与商品不符")
         claims = _claims(product, assets)
         price = _price(offer, plan, product, assets, start, end, now)

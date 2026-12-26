@@ -64,9 +64,11 @@ python scripts/commerce.py check 活动/A --stage generate --json
 实际提交前复核本次输入、报价与授权。台账命令只记账，不调用模型。按真实发送版本和返回的尝试号登记，参数示例如下。出现超时先用 recover 对账，勿重复送出。
 
 ```text
-python scripts/task_ledger.py submit 活动/A --unit 本片 --shot 01 --job-id J1 --input-spec 02_项目/commerce/task.json --expect-input-sha 实际输入摘要
-python scripts/task_ledger.py result 活动/A --unit 本片 --shot 01 --attempt 1 --status success --artifact 04_分镜/视频段/J1.mp4 --actual-credits 130
+python scripts/task_ledger.py submit 活动/A --unit 本片 --shot 01 --job-id J1 --input-spec 02_项目/commerce/task.json --expect-input-sha 实际输入摘要 --request-id J1-submit-1 --json
+python scripts/task_ledger.py result 活动/A --unit 本片 --shot 01 --attempt 1 --status success --artifact 04_分镜/视频段/J1.mp4 --actual-credits 130 --request-id J1-result-1 --json
 ```
+
+`--job-id` 对应计划任务，`--request-id` 对应一笔本地登记。重放只返回原回执和原报价，不能作为新一轮付费或外传的授权。若 `recover` 列出被替换的旧任务，先按平台实耗[逐笔核销](generation-quality.md#登记与回看)。核验时若计划、任务、审批或已读素材变化，重新检查当前版本。只有本次 `ok=true` 的结果可用于下一步，最终发布还要核对 `publication_authorized`。
 
 ## 剪辑、复核和内部发布包
 

@@ -65,7 +65,26 @@ def _identity(snapshot):
                    if k not in {"spec_path", "sha256", "storyboard", "prompt_file", "compiled"}})
 
 
-def prepare(root, data):
+class JobCheck:
+    """仅供本次预检、预算与产物绑定共用，不可放入公开的报价或发布包。"""
+
+    def __init__(self, root, *, hashes=None):
+        self.ledger = task_ledger.snapshot(root)
+        self.hashes = hashes if hashes is not None else {}
+
+    def changed(self):
+        return self.ledger.changed() or trace.files_changed(self.hashes)
+
+    def validate(self, root):
+        if self.ledger.path != task_ledger.ledger_path(root) or self.ledger.bad_lines:
+            raise ValueError("生成台账有冲突或损坏，无法核对费用")
+        if self.ledger.unsettled_superseded:
+            raise ValueError("有被强制重提替换的旧任务，请用 task_ledger recover 核对并 settle 核销")
+        if self.changed():
+            raise ValueError("核对期间任务或素材发生变化，请重新核对")
+
+
+def prepare(root, data, *, check=None):
     """同一任务允许被多次裁切，禁止为相同输入创建多个付费任务。"""
     plan = data["plan"]
     jobs = plan.get("generation_jobs", [])
@@ -78,7 +97,7 @@ def prepare(root, data):
             bound.setdefault(bind["job_id"], []).append(row["shot_number"])
     registered = {item["path"].replace("\\", "/"): item for item in data["assets"].values()}
     prepared, identities, sources = {}, set(), set()
-    cache = {}
+    cache = check.hashes if check is not None else {}
     for job in jobs:
         if not isinstance(job, dict):
             raise TypeError("生成任务须为对象")
@@ -158,7 +177,7 @@ def prepare(root, data):
                 or job["shot_number"] != item["shot_number"]
                 or job["input_sha256"] != item["input_sha256"]
                 or not trace.relative_path(item["artifact"]).startswith("04_分镜/视频段/")
-                or trace.hash_file(root, item["artifact"]) != item["artifact_sha256"]
+                or trace.hash_file(root, item["artifact"], _cache=cache) != item["artifact_sha256"]
             ):
                 raise ValueError("借用的输入或产物已变化，需重新规划活动")
             commerce_script._file(root, item["artifact"])
@@ -166,16 +185,15 @@ def prepare(root, data):
     return list(prepared.values())
 
 
-def budget(root, jobs, ceiling, retry=0.1):
+def budget(root, jobs, ceiling, retry=0.1, *, check=None):
     """所有已付尝试计入实耗，未返回任务预留全额，成功且同源的镜头复用。"""
     if ceiling is not None and (type(ceiling) is not int or ceiling < 0):
         raise ValueError("budget_credits 应为非负整数")
-    rows, bad = task_ledger.history(root)
-    if bad:
-        raise ValueError("生成台账有冲突或损坏，无法核对费用")
-    latest = {(r["unit"], r["shot"]): r for r in rows}
+    check = check or JobCheck(root)
+    check.validate(root)
+    latest = check.ledger.latest
     accepted = {_identity(r["trace"]) for r in latest.values() if r["status"] == "success" and r["trace"]}
-    spent = sum(r["actual_credits"] for r in rows)
+    spent = check.ledger.total
     if not math.isfinite(spent):
         raise ValueError("实际积分无效")
     pending = {k for k, r in latest.items() if r["status"] == "pending"}
@@ -202,7 +220,7 @@ def budget(root, jobs, ceiling, retry=0.1):
                 raise ValueError("在途任务的原报价不可改写，请先核销")
             reserved += job["credits"]
         elif same and past["status"] == "success":
-            if trace.hash_file(root, past["artifact"]) != past["artifact_sha256"]:
+            if trace.hash_file(root, past["artifact"], _cache=check.hashes) != past["artifact_sha256"]:
                 raise ValueError("生成回执产物已变化，拒绝错误复用")
             state = "reuse"
         else:
@@ -213,6 +231,7 @@ def budget(root, jobs, ceiling, retry=0.1):
         details.append({**job, "action": state})
     if pending:
         raise ValueError("另有未结算的任务，请先核销")
+    check.validate(root)
     total = sum(j["credits"] for j in jobs if "borrowed" not in j)
     buffer = round(due * retry)
     return {
@@ -228,25 +247,26 @@ def budget(root, jobs, ceiling, retry=0.1):
     }
 
 
-def bind_outputs(root, data, summary):
+def bind_outputs(root, data, summary, *, check=None):
     if not summary["jobs"]:
         return
     if any(job["action"] != "reuse" for job in summary["jobs"]):
         raise ValueError("缺少当前生成任务的成功回执，请核对最新尝试和实际产物")
+    check = check or JobCheck(root)
+    check.validate(root)
     if any("borrowed" not in j for j in summary["jobs"]):
-        report = trace.verify(root, require_trace=True)
+        report = trace.verify(root, require_trace=True, _snapshot=check.ledger, _cache=check.hashes)
         if not report["ok"]:
-            raise ValueError(report["findings"][0]["msg"])
-    history, bad = task_ledger.history(root)
-    if bad:
-        raise ValueError("生成记录有冲突")
-    latest = {(r["unit"], r["shot"]): r for r in history}
+            raise ValueError(next(f["msg"] for f in report["findings"] if f["level"] == "FAIL"))
+    latest = check.ledger.latest
     for job in summary["jobs"]:
         rec = job.get("borrowed")
         if not rec:
-            rec = latest["本片", job["shot_number"]]
+            rec = latest.get(("本片", job["shot_number"]))
             if (
-                rec["status"] != "success"
+                not rec
+                or rec["status"] != "success"
+                or not rec["trace"]
                 or rec["job_id"] != job["job_id"]
                 or rec["trace"]["sha256"] != job["input_sha256"]
             ):
@@ -269,3 +289,4 @@ def bind_outputs(root, data, summary):
             bind = row["binding"]
             if bind["source"] == "generated" and bind["job_id"] == job["job_id"]:
                 row["binding"] = {**bind, "asset_id": asset_id}
+    check.validate(root)

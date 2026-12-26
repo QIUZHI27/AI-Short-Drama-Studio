@@ -121,7 +121,13 @@ def cmd_estimate(args):
     if args.duration <= 0 or not math.isfinite(args.retry) or args.retry < 0:
         print("时长须为正数，重试比例须为非负有限数", file=sys.stderr)
         return 2
-    if src.is_dir() and commerce_project(src):
+    try:
+        is_commerce = src.is_dir() and commerce_project(src)
+    except (ValueError, OSError):
+        error = "无法核对 studio.json，未生成总额"
+        print(json.dumps({"ok": False, "errors": [error]}, ensure_ascii=False) if args.json else error)
+        return 1
+    if is_commerce:
         if __package__:
             from . import commerce
         else:

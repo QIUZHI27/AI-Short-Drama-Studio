@@ -14,9 +14,11 @@ from pathlib import Path, PureWindowsPath
 
 if __package__:
     from .input_freeze import sha256_file
+    from .state_io import file_revision, strict_json, watch_file
     from .validate_storyboard import read_text_any, strip_fences
 else:
     from input_freeze import sha256_file
+    from state_io import file_revision, strict_json, watch_file
     from validate_storyboard import read_text_any, strip_fences
 
 
@@ -73,15 +75,22 @@ def _file(root, path):
 
 
 def _stamp(file):
-    st = file.stat()
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    stamp = file_revision(file)
+    if stamp is None:
+        raise FileNotFoundError("待核对的文件已不存在")
+    return stamp
+
+
+def files_changed(hashes):
+    """仅在一次检查内复用摘要，结束前再次确认已读文件的版本。"""
+    return any(file_revision(path) != stamp for path, stamp in hashes)
 
 
 def hash_file(root, path, *, _cache=None):
     """按 1 MiB 分块读取。仅在同一轮核对中复用未变化的共享文件摘要。"""
     file = _file(root, path)
     stamp = _stamp(file)
-    if _cache is not None and (file, stamp) in _cache:
+    if _cache is not None and _cache.get((file, stamp)) is not None:
         return _cache[file, stamp]
     digest = sha256_file(file)
     if _stamp(file) != stamp:
@@ -97,21 +106,9 @@ def _canonical(value):
 
 
 def _json(file, board=False):
-    def pairs(items):
-        obj = dict(items)
-        if len(obj) != len(items):
-            raise ValueError("含重复 JSON 键")
-        return obj
-
-    def finite(token):
-        value = float(token)
-        if not math.isfinite(value):
-            raise ValueError("含非有限数字")
-        return value
-
     try:
         text = strip_fences(read_text_any(file)) if board else file.read_bytes().decode("utf-8-sig")
-        return json.loads(text, object_pairs_hook=pairs, parse_constant=finite, parse_float=finite)
+        return strict_json(text)
     except (RecursionError, ValueError) as exc:
         raise ValueError("JSON 不合法，请检查编码、重复键及非有限数字") from exc
 
@@ -161,8 +158,8 @@ def _shot_id(value):
     return _text(str(value)).strip()
 
 
-def _shot_text(root, source):
-    board = _json(_file(root, source["path"]), board=True)
+def _shot_text(root, source, cache):
+    board = _json(watch_file(_file(root, source["path"]), cache), board=True)
     shots = _container(board, dict, "分镜").get("shots")
     by_number = {}
     for row in _container(shots, list, "shots"):
@@ -212,6 +209,10 @@ def _compiled(data, root, cache):
             from . import prompt_compiler
         else:
             import prompt_compiler
+        for key in ("intent", "target"):
+            watch_file(_file(root, code[key]), cache)
+        if "unit" in code:
+            watch_file(Path(root) / "_continuity.json", cache)
         compiled = prompt_compiler.compile_spec(root, code["intent"], code["target"], unit=code.get("unit"),
                                                 shot=code.get("shot"), _cache=cache)
         if _canonical(compiled) != _canonical(data):
@@ -254,7 +255,7 @@ def _normalize(data, root=None, cache=None):
         path = trace["prompt_file"] = relative_path(data["prompt_file"])
         if not stored:
             try:
-                trace["prompt"] = _file(root, path).read_bytes().decode("utf-8-sig")
+                trace["prompt"] = watch_file(_file(root, path), cache).read_bytes().decode("utf-8-sig")
             except UnicodeDecodeError as exc:
                 raise ValueError("prompt_file 须为 UTF-8 文本") from exc
     if "storyboard" in data:
@@ -266,7 +267,7 @@ def _normalize(data, root=None, cache=None):
         trace["storyboard"] = {"path": relative_path(board["path"]),
                                "shot": _shot_id(board["shot"]), "field": field}
         if not stored:
-            trace["prompt"] = _shot_text(root, trace["storyboard"])
+            trace["prompt"] = _shot_text(root, trace["storyboard"], cache)
     _text(trace.get("prompt"))
     if "compiled" in data:
         _compiled(data, root, cache)
@@ -306,7 +307,7 @@ def _normalize(data, root=None, cache=None):
 def capture(root, spec_path, *, _cache=None):
     """哈希只覆盖解析后的实际输入和来源，不受规格排版、相邻镜改稿影响。"""
     path = relative_path(spec_path)
-    trace = _normalize(_json(_file(root, path)), root, _cache)
+    trace = _normalize(_json(watch_file(_file(root, path), _cache)), root, _cache)
     trace["spec_path"] = path
     trace["sha256"] = hashlib.sha256(_canonical(trace)).hexdigest()
     return trace
@@ -349,7 +350,7 @@ def diff_fields(old, new):
     return [field for field in _diff(old, new) if field.split(".", 1)[0] not in ignored]
 
 
-def verify(root, *, require_trace=False):
+def verify(root, *, require_trace=False, _snapshot=None, _cache=None):
     if __package__:
         from . import manifest, task_ledger
     else:
@@ -358,9 +359,12 @@ def verify(root, *, require_trace=False):
     root = Path(root)
     if not root.is_dir():
         raise ValueError("项目目录不存在")
-    rows, bad = task_ledger.history(root)
-    latest = {(row["unit"], row["shot"]): row for row in rows}
-    findings, successes, hashes = [], [], {}
+    current_tasks = _snapshot if _snapshot is not None else task_ledger.snapshot(root)
+    if current_tasks.path != task_ledger.ledger_path(root):
+        raise ValueError("生成台账与当前项目不符")
+    latest, bad = current_tasks.latest, current_tasks.bad_lines
+    findings, successes = [], []
+    hashes = _cache if _cache is not None else {}
     checked = skipped = 0
 
     def add(rule, message, fix, file="_tasks.jsonl", level="FAIL"):
@@ -378,7 +382,7 @@ def verify(root, *, require_trace=False):
                 add("G07", f"{label} 未记录生成快照", "核对原始提交记录，后续提交带 --input-spec")
             continue
         checked += 1
-        # history 已用 validate 复核历史结构和摘要，损坏记录计入 bad。
+        # snapshot 已用 validate 复核全部历史结构和摘要，损坏记录计入 bad。
         path = trace["spec_path"]
         if trace["seed"] is None:
             add("G06", f"{label} 未记录随机种子，无法严格复现", "保留任务回执", path, "WARN")
@@ -395,16 +399,20 @@ def verify(root, *, require_trace=False):
         if row["status"] == "success":
             successes.append(row)
             try:
-                actual = hash_file(root, row["artifact"])
+                actual = hash_file(root, row["artifact"], _cache=hashes)
             except (ValueError, OSError):
                 actual = None
             if not actual or actual != row.get("artifact_sha256"):
                 add("G04", f"{label} 产物缺失或摘要不符", "核对成功回执指向的原始产物")
     if successes:
-        for issue in manifest.trace_issues(root, successes):
+        for issue in manifest.trace_issues(root, successes, _cache=hashes):
             add("G05", issue, "核对该镜生成记录、清单绑定与实际成片")
     if require_trace and not latest:
         add("G07", "没有可核对的生成记录", "检查项目目录与任务台账")
+    if files_changed(hashes):
+        add("G09", "核对期间生成输入、清单或产物发生变化", "请等待文件稳定后重新核对")
+    if current_tasks.changed():
+        add("G08", "核对期间任务台账发生变化，本次结果已失效", "等待登记结束后重新核对")
     fail = sum(f["level"] == "FAIL" for f in findings)
     return {"ok": not fail, "findings": findings, "checked": checked, "skipped": skipped,
             "summary": {"total": len(findings), "fail": fail, "warn": len(findings) - fail}}
@@ -455,6 +463,8 @@ def _inspect(args):
         trace = row["trace"]
         if "strategy" in row:
             result["strategy"] = row["strategy"]
+        if "settled_status" in row:
+            result["settled_status"] = row["settled_status"]
         result.update({k: row[k] for k in ("unit", "shot", "attempt", "job_id", "status",
                                           "artifact", "artifact_sha256", "actual_credits")})
     result["input_sha256"] = trace["sha256"]

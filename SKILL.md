@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.3.0
+  version: 4.4.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -149,7 +149,7 @@ metadata:
 | 「字幕字号描边、封面文字有没有标准」 | 平台字幕与封面参数（`references/publish-ops.md` 二节） |
 | 「这一集怎么调色」 | 情绪调色起步值（`references/publish-ops.md` 三节） |
 | 「这批生成花了多少分，失败重抽浪费了多少」 | `scripts/task_ledger.py report` |
-| 「哪些镜头还没回执，别重复提交」 | `scripts/task_ledger.py recover`（只查不重生成） |
+| 「哪些镜头还没回执，别重复提交」 | `scripts/task_ledger.py recover` 只查当前和被替换的在途任务，旧任务按实际扣费单独 `settle` |
 | 「改了顾寒的造型，哪些镜头和视频段要重出」 | `scripts/impact_graph.py query --asset @顾寒` |
 | 「清单说同源，但我改过提示词，怎么确认」 | `scripts/manifest.py verify` 的提示词哈希比对 |
 | 「照这条爆款做一版，它的镜头节奏是多少」 | `scripts/measure_ref.py diff` |
@@ -307,7 +307,7 @@ metadata:
 - **发布包装**：最佳帧作封面 + 1–3 句分享文案（说清是什么 + 一个具体看点）。
 - **发布后诊断**：上线后只看三个数（完播率、前 3 秒留存、互动率），按「留存曲线掉在哪一秒 → 回看那一秒在做什么」定位，一次只改一个变量；三平台分发要剪不同长度而非同一片换文案（见 `references/publish-ops.md`）。
 
-**门禁**。确认接缝量化通过、封面与文案齐全。逐镜实审，追踪任务用 `review_ledger.py mark --attempt` 登记，再跑 `gate`。用 `prompt_eval.py report` 对照改词前后，不把未审片计为可用。
+**门禁**。确认接缝量化通过、封面与文案齐全。逐镜实审，追踪任务用 `review_ledger.py mark --attempt` 登记，再跑 `gate`，也可通过 `studio.py check 作品 --require-review` 一起验收。用 `prompt_eval.py report` 对照改词前后，不把未审片计为可用。
 
 ## 铁律与核心公式（十段通用）
 
@@ -468,7 +468,7 @@ metadata:
 | `scripts/style_code_blocks.py` | docx 代码块视觉后处理：给等宽字体（Consolas）段落补浅底纹＋左侧竖线、左缩进对齐、`keepLines` 防跨页拆断；pPr 按 schema 顺序插入，`--dry-run` 只统计不写盘 |
 | `scripts/check_worker.py`、`scripts/check_cache.py` | `studio.py check` 默认全量只读。反复检查大项目可加 `--incremental`，只在本地保存结果摘要。定稿前做全量复核 |
 | `scripts/state_io.py` | 本地存储内部模块，提供进程写锁、原子替换和逐行读取，由脚本调用，测试见 tests/test_backend.py |
-| `scripts/task_ledger.py`、`scripts/generation_trace.py`、`scripts/model_profiles.py`、`scripts/prompt_compiler.py` | `compile` 编排模型专用稿并记录来源区间。`preview` 按模型版本和模式检查参数、引用与写法。新生成用 `submit --input-spec` 记录实际输入。重试可加 `--strategy` 登记单一改法。回执带 `--attempt`，成功时传原片路径。`verify` 查素材顺序、模型、正文、产物和清单变动。`recover` 只查未回执任务，`report` 查实际积分。见 `references/generation-quality.md` |
+| `scripts/task_ledger.py`、`scripts/generation_trace.py`、`scripts/model_profiles.py`、`scripts/prompt_compiler.py` | `compile` 编排模型专用稿并记录来源区间。`preview` 按模型版本和模式检查参数、引用与写法。新生成用 `submit --input-spec` 记录实际输入。每笔登记可用独立的 `--request-id` 防止重复写账。重试可加 `--strategy` 登记单一改法。回执带 `--attempt`，成功时传原片路径。`verify` 查素材顺序、模型、正文、产物和清单变动。`report` 查实际积分。见 `references/generation-quality.md` |
 | `scripts/prompt_eval.py`、`scripts/quality_report.py`、`scripts/calibration.py`、`scripts/repair_catalog.py`、`scripts/repair_evidence.py` | `run` 核对标注，`report` 计实审和成本，`calibrate` 按集留出，`catalog` 查改法，`strategies` 查同条件改稿、反例及盲评。仅凭实审对照给候选，不能自动升格。详见 `references/evaluation-workflow.md` |
 | `scripts/impact_graph.py` | 改稿影响面依赖图：从分镜 @引用与 S-* 引用建「素材→镜→段」索引，`query` 直接答要重出哪些段并推出成片需重剪；`_impact.json` 是派生文件可随时重建 |
 | `scripts/estimate_cost.py` | 成本前置估算：读分镜 JSON 数镜 × 内置单价表（`jimeng-seedance-2.5.md` 实测）+ 重试余量，未知档位报错不猜；selftest 断言脚本常量与文档不漂移 |
@@ -491,6 +491,8 @@ metadata:
 
 ## 更新记录
 
-**4.3.0**（2026-12-21）短视频可按需启用单品带货。新增商品证据与报价校验、实拍和生成片段混剪、主音轨与商品审片页、分项批准、独立变体和聚合 CSV 复盘。普通短片、短剧、复刻无需迁移。版本号以 `metadata.version` 为准。
+**4.4.0**（2026-12-26）任务登记可用 `--request-id` 防止重试时重复记账。`recover` 列出被替换的在途任务，`settle` 单独核销旧费用。定稿可用 `studio.py check 作品 --require-review` 联合核对逐镜审片、生成输入和原片。加强异常账本与并发改判检查，减少大账本和带货核价的重复读取。使用新事件后，同一作品请统一使用本版或兼容新版。版本号以 `metadata.version` 为准。
+
+**4.3.0**（2026-12-21）短视频可按需启用单品带货。新增商品证据与报价校验、实拍和生成片段混剪、主音轨与商品审片页、分项批准、独立变体和聚合 CSV 复盘。普通短片、短剧、复刻无需迁移。
 
 **4.2.0**（2026-12-17）新增跨镜连续性检查、Seedance / Wan / LTX 提示词编译、生成输入与回执追踪、CUDA 实片质检和双片盲评。支持增量检查、离线评测和改词策略复核。见 [4.1.0 及以前的记录](https://github.com/QIUZHI27/AI-Short-Drama-Studio/blob/v4.1.0/docs/CHANGELOG-skill.md)。

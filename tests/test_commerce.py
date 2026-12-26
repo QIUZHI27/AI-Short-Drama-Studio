@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import commerce as c
-from scripts import commerce_media, studio
+from scripts import commerce_media, generation_trace, state_io, studio, task_ledger
 
 if __package__:
     from .test_commerce_script import META, SCRIPT, _asset, _read, _write, make_fixture
@@ -188,6 +188,104 @@ class CommerceIntegrationTests(unittest.TestCase):
         (self.root / output).write_bytes(b"altered")
         self.assertFalse(c.check(self.root, "generate")["ok"])
 
+    def test_request_replay_is_a_receipt_and_never_a_new_budget_approval(self):
+        self.job()
+        args = (*self.submit, "--request-id", "job-1-submit", "--json")
+        self.assertFalse(self.cli("task_ledger", *args, code=3)["ok"])
+        self.decide("budget", "transfer")
+        first = self.cli("task_ledger", *args)
+        self.assertEqual((first["appended"], first["est_credits"]), (True, 130))
+        self.decide("transfer", decision="reject")
+        self.assertTrue(self.cli("task_ledger", *args)["replayed"])
+        self.cli("task_ledger", *args, "--est-credits", "0", code=3)
+        self.cli("task_ledger", *self.result, "--status", "failed", "--actual-credits", "0")
+        self.assertTrue(self.cli("task_ledger", *args)["replayed"])
+        self.cli("task_ledger", *self.submit, "--request-id", "job-2-submit", "--json", code=3)
+        self.assertEqual(len((self.root / "_tasks.jsonl").read_bytes().splitlines()), 2)
+
+    def test_generation_and_approval_writes_are_serialized(self):
+        with (c._lock(self.root), self.assertRaises(TimeoutError),
+              state_io.write_lock(task_ledger.ledger_path(self.root), timeout=0)):
+            self.fail("审批写入与任务写入不应同时进入")
+        with state_io.write_lock(task_ledger.ledger_path(self.root), timeout=0):
+            self.assertFalse(task_ledger.ledger_path(self.root).exists())
+
+    def test_revoked_during_preflight_cannot_authorize_generation(self):
+        self.job()
+        self.decide("budget", "transfer")
+        original = c._preflight
+        changed = []
+
+        def revoke(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not changed:
+                changed.append(True)
+                self.decide("transfer", decision="reject")
+            return result
+
+        with patch.object(c, "_preflight", side_effect=revoke):
+            stale = c.check(self.root, "generate")
+        self.assertFalse(stale["ok"])
+        self.assertEqual((stale["state"], stale["approvals"], stale["scopes"]), ("stale", {}, {}))
+        self.assertIn("变化", stale["message"])
+        self.assertFalse(c.check(self.root, "generate")["ok"])
+
+    def test_plan_changes_during_preflight_void_the_quote(self):
+        self.job()
+        self.decide("budget", "transfer")
+        original = c._preflight
+
+        def change_plan(*args, **kwargs):
+            money = original(*args, **kwargs)
+            self.plan_change(sku_id="another")
+            return money
+
+        with patch.object(c, "_preflight", side_effect=change_plan):
+            info = c.check(self.root, "generate")
+        self.assertFalse(info["ok"])
+        self.assertEqual((info["state"], info["approvals"], info["scopes"]), ("stale", {}, {}))
+        self.assertNotIn("cost", info)
+
+    def test_edit_uses_one_verified_snapshot_and_one_read_per_generated_video(self):
+        self.job()
+        self.decide("budget", "transfer")
+        self.cli("task_ledger", *self.submit)
+        output = "04_分镜/视频段/task.mp4"
+        artifact = self.root / output
+        artifact.write_bytes(b"offline receipt")
+        self.cli("task_ledger", *self.result, "--status", "success", "--actual-credits", "130", "--artifact", output)
+        with (patch.object(task_ledger, "read_jsonl", wraps=task_ledger.read_jsonl) as reads,
+              patch.object(generation_trace, "sha256_file", wraps=generation_trace.sha256_file) as digest):
+            result = c.render(self.root, edit_only=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(reads.call_count, 1)
+        self.assertEqual(sum(a.args[0] == artifact.resolve() for a in digest.call_args_list), 1)
+        self.assertNotIn("蓝色杯身。", json.dumps(result["cost"], ensure_ascii=False))
+        artifact.write_bytes(b"another receipt")
+        self.assertFalse(c.render(self.root, edit_only=True)["ok"])
+
+    def test_any_task_change_during_edit_invalidates_cost_and_output_selection(self):
+        self.job()
+        self.decide("budget", "transfer")
+        self.cli("task_ledger", *self.submit)
+        output = "04_分镜/视频段/task.mp4"
+        (self.root / output).write_bytes(b"offline receipt")
+        self.cli("task_ledger", *self.result, "--status", "success", "--actual-credits", "130", "--artifact", output)
+        original = c._render_data
+
+        def append_after_binding(*args, **kwargs):
+            original(*args, **kwargs)
+            path = task_ledger.ledger_path(self.root)
+            with state_io.write_lock(path):
+                state_io.append_jsonl(path, {"event": "submit", "unit": "本片", "shot": "B", "attempt": 1})
+
+        with patch.object(c, "_render_data", side_effect=append_after_binding):
+            stale = c.render(self.root, edit_only=True)
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["state"], "stale")
+        self.assertNotIn("edit", stale)
+        self.assertNotIn("cost", stale)
+
     def test_failed_attempt_exhausts_retry_and_stale_approval(self):
         self.job()
         self.decide("budget", "transfer")
@@ -270,6 +368,25 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.assertNotEqual(newer["release_sha256"], packaged["release_sha256"])
         self.assertFalse(newer["publication_authorized"])
         self.assertTrue((self.root / "05_发布/history" / (packaged["release_sha256"] + ".json")).is_file())
+
+    def test_final_file_error_cannot_leave_an_authorized_release(self):
+        self.mock_output()
+        self.decide("product", "segments", "whole", "disclosure")
+        self.assertTrue(c.package(self.root, True)["ok"])
+        self.decide("publish")
+        original = c._release
+
+        def fail_after_verification(*args):
+            original(*args)
+            self.assertTrue(args[2]["publication_authorized"])
+            raise OSError("final read failed")
+
+        with patch.object(c, "_release", side_effect=fail_after_verification):
+            info = c.check(self.root, "release")
+        self.assertFalse(info["ok"])
+        self.assertFalse(info.get("publication_authorized"))
+        self.assertEqual((info["approvals"], info["scopes"]), ({}, {}))
+        self.assertNotIn("package", info)
 
     def test_wrong_token_corruption_and_report(self):
         self.mock_output()

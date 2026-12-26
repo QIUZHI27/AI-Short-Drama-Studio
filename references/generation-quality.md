@@ -108,18 +108,30 @@ python scripts/generation_trace.py preview 作品 --input-spec _inputs/01-v1.jso
 ```powershell
 $preview = python scripts/generation_trace.py preview 作品 --input-spec _inputs/S01.json --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$preview.input_sha256) { throw '预检失败' }
-python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec _inputs/S01.json --expect-input-sha $preview.input_sha256 --job-id run-001
+python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec _inputs/S01.json --expect-input-sha $preview.input_sha256 --job-id run-001 --request-id run-001-submit --json
 ```
 
 登记时重新取指纹。若变动则退出 3 且不追加，不得把此状态当成远端请求失败。先到平台核对真实任务。`--job-id` 可省略，仅填平台的短编号。`--attempt` 采用本地登记返回的次数。下例按第一次成功、实际扣 6 分填写。
 
 ```bash
-python scripts/task_ledger.py result 作品 --unit 第1集 --shot S01 --attempt 1 --status success --actual-credits 6 --artifact 07_分镜/第1集/视频段/S01.mp4
+python scripts/task_ledger.py result 作品 --unit 第1集 --shot S01 --attempt 1 --status success --actual-credits 6 --artifact 07_分镜/第1集/视频段/S01.mp4 --request-id run-001-result --json
 python scripts/generation_trace.py show 作品 --unit 第1集 --shot S01 --attempt 1 --json
 python scripts/generation_trace.py verify 作品 --require-trace --json
 ```
 
 失败或付费取消分别传 `--status failed` 或 `--status cancelled` 并填实耗。免费取消用 `cancel --attempt N`。同镜首次使用快照后，后续提交都要带规格。旧镜可以继续旧流程，也可以从下一次起追踪。不同尝试保留不同原片文件，已覆盖的旧片不能补审。`show` 回看历史时不依赖当前文件，省略次数取最新尝试。
+
+**本地记账超时**。在发起登记前保存请求号。每个作品内一次写操作用一个 `--request-id`，上例的提交和结果分开编号。原命令重试沿用原号、参数和文件，返回 `replayed=true` 时以原序号为准。换镜头、改实耗、换规格或换原片时须重新核对。读不到原文件时先找回原件。请求号只保护本地登记，无法判断平台是否收到了生成请求。未核实平台状态前勿再次付费提交。
+
+**强制重提后对账**。另举一例，若第 1 次仍在途就用 `--force` 登记了第 2 次，第 1 次会留在 `recover` 的 `superseded` 中。假设平台确认第 1 次已取消且扣了 0.5 分，可执行以下命令。未查实的费用不要填零。
+
+```bash
+python scripts/task_ledger.py recover 作品 --unit 第1集 --json
+python scripts/task_ledger.py settle 作品 --unit 第1集 --shot S01 --attempt 1 --status cancelled --actual-credits 0.5 --request-id run-001-settle --json
+python scripts/task_ledger.py report 作品 --json
+```
+
+`settle` 只核销被替换的旧尝试。即使平台报告成功，也只归入成功费用，旧片不会获得验收或取代当前选片。当前第 2 次仍要用 `result` 或 `cancel` 传 `--attempt 2`。尚未核销的次数单列在 `unsettled_superseded`。有未核销项时，总额只包含已知扣费。使用请求号或核销功能后，同一本账请统一使用支持它们的脚本，旧版可能忽略请求号或跳过核销行。
 
 `_tasks.jsonl` 含私有正文和完整参数，`_review_ledger.jsonl` 含审阅笔记。不要对外发送这两个文件和 `_inputs/`。默认查看隐藏正文、负向词、用途和参数值，`show` 或 `preview` 显式传 `--include-content` 才会输出明文。筛查仅能识别常见凭证格式。项目仓库忽略这些路径，独立作品库需在自己的版本控制中保护它们。
 
@@ -156,7 +168,9 @@ python scripts/prompt_eval.py report 作品 --json
 
 反复改稿、按模型版本预检、同镜双片盲评与分组校准见[实片复评](evaluation-workflow.md)。默认输入预检也会检查模型规则，先确认命令成功再使用指纹。
 
-`studio.py check` 在发现任务台账后核对逐镜最新输入。`verify --require-trace` 另外要求有任务且每个最新任务均有快照。它检查已登记任务的覆盖情况，无法发现从未登记的外部提交。审核通过与否以 `review_ledger.py gate` 为准。
+`studio.py check` 在发现任务台账后核对逐镜最新输入。`verify --require-trace` 另外要求有任务且每个最新任务均有快照。它检查已登记任务的覆盖情况，无法发现从未登记的外部提交。
+
+定稿时运行 `python scripts/studio.py check 作品 --require-review --json`，把 `review_ledger.py gate` 并入全量检查。也可单跑 `python scripts/review_ledger.py gate 作品 --json`。门禁按当前尝试核对实审记录、输入和原片。出现审片缺口时先补审，解决后重跑才能核完文件。若本轮发现账本、已读取的来源文件或产物变化，待写入结束后重新验收。即使加 `--incremental`，视觉验收也会重新执行。复刻按专用流程审整片和逐片。
 
 | 标识 | 处理 |
 |---|---|

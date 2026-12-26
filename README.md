@@ -30,7 +30,9 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.3.0。** 使用新版单品带货、提示词编译、生成追踪和实片质检，请按下方步骤从源码安装。也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录，功能以压缩包版本为准。
+**本份源码为 v4.4.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+
+本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
 用 Python 3.12 在源码目录试跑。示例随源码提供，以下检查和提示词预览无需模型或 API 密钥，不向生成平台提交任务。
 
@@ -81,6 +83,8 @@ python scripts/prompt_compiler.py compile examples/prompt-compiler --intent inte
 | 改了一场戏，需要重查哪些镜头？ | 用 [`studio.py check 作品 --incremental`](references/evaluation-workflow.md#增量检查) 复查改动，[连续性台账](references/continuity-log.md)按镜追踪人物、道具和状态变化。 |
 | 改词解决了什么问题？ | 用 [20 组原稿与改稿](references/generation-quality.md#离线评测)核对文字规则。手指松开后碗还粘在手上，可查 F19 的[改词示例](references/evaluation-workflow.md#改词示例)。 |
 | 为什么同一镜这次变了？ | 通过[生成记录](references/generation-quality.md#定位变化)比对实际输入、参考图内容和顺序，定位单镜改词或成片替换。 |
+| 登记超时，会不会记两次钱？ | 先用 `task_ledger.py recover 作品 --json` 对账。已用请求号的登记可[按原号重试](references/generation-quality.md#登记与回看)，被替换的旧任务单独核销。 |
+| 定稿时，怎么确认通过的是最新一版？ | 实际看过并[逐镜登记](references/generation-quality.md#审片与复评)后，运行 `studio.py check 作品 --require-review --json`。未审、改判、回执或原片不符都会阻止通过。 |
 | 哪几秒值得回看？ | [实片质检](references/media-qc.md)标出疑似黑帧、冻结、闪变、静音和音画时长偏差。加 `--save` 生成回看页，可选本地 CLIP 对照文字、参考图和采样帧。 |
 | 哪版更值得保留？ | 对有回执的同镜两版做[匿名双片盲评](references/evaluation-workflow.md#双片盲评)，再按[改词策略](references/evaluation-workflow.md#改词策略复核)复核偏好、首轮可用率和每可用秒积分。 |
 

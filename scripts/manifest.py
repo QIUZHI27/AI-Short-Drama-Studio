@@ -36,10 +36,10 @@ from functools import wraps
 from pathlib import Path
 
 if __package__:
-    from .state_io import source_files, write_json, write_lock
+    from .state_io import source_files, strict_json, watch_file, write_json, write_lock
     from .validate_storyboard import load as load_storyboard
 else:
-    from state_io import source_files, write_json, write_lock
+    from state_io import source_files, strict_json, watch_file, write_json, write_lock
     from validate_storyboard import load as load_storyboard
 
 MANIFEST_NAME = "_manifest.json"
@@ -139,7 +139,7 @@ def _match_hashes(shots, source, hashes):
 
 def read_manifest(d: Path):
     mf = d / MANIFEST_NAME
-    data = json.loads(mf.read_text(encoding="utf-8-sig"))
+    data = strict_json(mf.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
         raise ValueError(f"清单缺少 shots 数组：{mf}")
     for i, row in enumerate(data["shots"], 1):
@@ -152,7 +152,17 @@ def read_manifest(d: Path):
     return mf, data
 
 
-def trace_issues(root: Path, latest_successes):
+def shot_unit(root, folder, shot, tracked):
+    """分镜清单和审片枚举共用。仅有同镜任务时才把单条工程的目录名映射到「本片」。"""
+    if folder.name == "分镜" and folder.parent.name.startswith("第") and folder.parent.name.endswith("集"):
+        return folder.parent.name
+    if ("本片", shot) in tracked and (folder == root or (
+            folder.parent == root and folder.name in {"04_分镜", "07_分镜", "05_shots", "05_分镜", "分镜"})):
+        return "本片"
+    return folder.name
+
+
+def trace_issues(root: Path, latest_successes, *, _cache=None):
     """核对已存在的清单。与任务表按集和镜号或精确产物路径交叉查找。"""
     root = root.resolve()
     issues = []
@@ -170,15 +180,16 @@ def trace_issues(root: Path, latest_successes):
         if mf.name != MANIFEST_NAME:
             continue
         folder = mf.parent.parent if mf.parent.name == "视频段" else mf.parent
-        unit = folder.parent.name if folder.name == "分镜" else folder.name
         try:
             if not mf.resolve().is_relative_to(root):
                 raise ValueError
+            watch_file(mf, _cache)
             _, data = read_manifest(mf.parent)
         except (OSError, ValueError, RuntimeError):
             issues.append(f"清单无法核对生成记录：{mf.relative_to(root)}")
             continue
         for shot in data["shots"]:
+            unit = shot_unit(root, folder, shot["shot"], by_shot)
             path = mf.parent / shot["file"]
             row = by_shot.get((unit, shot["shot"])) or by_file.get(path)
             if row is None:
