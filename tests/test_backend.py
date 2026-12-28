@@ -305,16 +305,49 @@ class ManifestTests(Project):
 
 
 class StudioTests(Project):
-    def test_replica_executor_prefer_sibling_then_other_global_install(self):
-        here = self.root / ".agents/skills/ai-short-drama-studio/scripts"
-        local = here.parent.parent / "shot-cut-calibrator/scripts/shot_cut.py"
-        other = self.root / ".codex/skills/shot-cut-calibrator/scripts/shot_cut.py"
-        with patch.object(Path, "home", return_value=self.root), patch.object(studio, "HERE", here):
-            self.assertIn("dependency", studio.route_request("只拆镜"))
-            for script in (other, local):
-                script.parent.mkdir(parents=True)
-                script.touch()
-                self.assertEqual(studio.route_request("只拆镜")["executor"], str(script))
+    def test_replica_executor_ignores_retired_copy(self):
+        shared = self.root / ".agents" / "skills"
+        legacy = self.root / ".codex" / "skills"
+        paths = (
+            ("只拆镜", "shot-cut-calibrator/scripts/shot_cut.py"),
+            ("视频复刻换人", "viggle-first-pass-automation/scripts/swap_project.py"),
+            ("视频复刻只写提示词", "viggle-remake-prompt/SKILL.md"),
+        )
+        with patch.object(Path, "home", return_value=self.root), \
+                patch.dict("os.environ", {"CODEX_HOME": str(self.root / ".codex")}), \
+                patch.object(studio, "HERE", legacy / "ai-short-drama-studio/scripts"):
+            for request, relative in paths:
+                with self.subTest(request=request):
+                    old = legacy / relative
+                    old.parent.mkdir(parents=True)
+                    old.touch()
+                    self.assertIn("dependency", studio.route_request(request))
+                    current = shared / relative
+                    current.parent.mkdir(parents=True)
+                    current.touch()
+                    self.assertEqual(studio.route_request(request)["executor"], str(current))
+
+    def test_replica_executor_keeps_sibling_and_profile_isolation(self):
+        other = self.root / "team/skills"
+        relative = "shot-cut-calibrator/scripts/shot_cut.py"
+        shared = self.root / ".agents/skills" / relative
+        shared.parent.mkdir(parents=True)
+        shared.touch()
+        with patch.object(Path, "home", return_value=self.root), \
+                patch.dict("os.environ", {"CODEX_HOME": ""}), \
+                patch.object(studio, "HERE", other / "ai-short-drama-studio/scripts"):
+            self.assertEqual(studio.route_request("只拆镜")["executor"], str(shared))
+            sibling = other / relative
+            sibling.parent.mkdir(parents=True)
+            sibling.touch()
+            self.assertEqual(studio.route_request("只拆镜")["executor"], str(sibling))
+            profile = self.root / "isolated"
+            with patch.dict("os.environ", {"CODEX_HOME": str(profile)}):
+                self.assertIn("dependency", studio.route_request("只拆镜"))
+                custom = profile / "skills" / relative
+                custom.parent.mkdir(parents=True)
+                custom.touch()
+                self.assertEqual(studio.route_request("只拆镜")["executor"], str(custom))
 
     def short(self):
         self.write("studio.json", {"form": "short", "schema": 3})
