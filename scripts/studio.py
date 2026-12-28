@@ -1913,10 +1913,17 @@ def route_request(request, root=None):
                           entry="swap_project.py status" if existing else "swap_project.py init",
                           required=[] if existing else ["源视频", "1–6 张替换参考图"])
         skill = result["skill"]
-        # 优先使用同一安装目录中的依赖，再查两个全局目录。
-        roots = [Path.home() / folder / "skills" for folder in (".agents", ".codex")]
-        if HERE.parent.parent.name == "skills":
-            roots.insert(0, HERE.parent.parent)
+        home = Path.home()
+        profile = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+        if profile.resolve() != (home / ".codex").resolve():
+            # 独立配置只查自己的技能，避免意外执行默认用户的同名脚本。
+            roots = [profile / "skills"]
+        else:
+            roots = [home / ".agents" / "skills"]
+            sibling = HERE.parent.parent
+            # 从旧副本启动时也不能将它的同级目录当作依赖来源。
+            if sibling.name == "skills" and sibling.parent.resolve() != profile.resolve():
+                roots.insert(0, sibling)
         entry = result["entry"]
         relative = Path("SKILL.md") if entry == "SKILL.md" else Path("scripts") / entry.split()[0]
         for directory in dict.fromkeys(roots):
