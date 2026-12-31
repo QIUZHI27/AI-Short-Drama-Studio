@@ -23,7 +23,6 @@ else:
 
 META = script.META
 LOG = META + "/approvals.jsonl"
-RELEASE = "05_发布/release.json"
 SCOPES = ("budget", "transfer", "product", "segments", "whole", "disclosure", "publish")
 STAGES = ("script", "generate", "render", "release", "auto")
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError)
@@ -61,18 +60,29 @@ def _safe(root, name):
 @contextmanager
 def _lock(root):
     """任务登记持任务锁直至追加。审批和打包固定先取同一把任务锁，再取审批锁。"""
-    _safe(root, "._tasks.jsonl.lock")
+    tasks = _safe(root, script.project_file(root, "_tasks.jsonl"))
+    _safe(root, tasks.with_name(f".{tasks.name}.lock").relative_to(root).as_posix())
     _safe(root, META + "/.approvals.jsonl.lock")
-    with state_io.write_lock(_safe(root, "_tasks.jsonl")), state_io.write_lock(_safe(root, LOG)):
+    with state_io.write_lock(tasks), state_io.write_lock(_safe(root, LOG)):
+        _require(tasks == state_io.project_path(root, "_tasks.jsonl"), "账本位置已变化，请重新核对")
         yield
 
 
-def enable(root, apply=False):
+def has_short_layout(root):
+    """兼容尚无最终成片目录的旧工程。只核对密钥目录本身。"""
     if __package__:
         from . import studio
     else:
         import studio
-    config = script._load(root, "studio.json")
+    dirs = (*studio.SHORT_TOP_DIRS[:4], state_io.short_dir(root, "publish"))
+    keys = root / state_io.short_dir(root, "keys")
+    return (all(_safe(root, d).is_dir() for d in dirs)
+            and keys.is_dir() and not keys.is_symlink() and not script._reparse(keys.lstat()))
+
+
+def enable(root, apply=False):
+    config_name = script.project_file(root, "studio.json")
+    config = script._load(root, config_name)
     _require(
         config.get("form") == "short"
         and config.get("aspect", "9:16") == "9:16"
@@ -81,9 +91,8 @@ def enable(root, apply=False):
         and config.get("episodes", 1) == 1
         and type(config.get("target_seconds")) in (int, float)
         and 0 < config["target_seconds"] <= 60
-        and all(_safe(root, d).is_dir() for d in studio.SHORT_TOP_DIRS if d != studio.LAYOUT_SHORT["keys"])
-        and (root / studio.LAYOUT_SHORT["keys"]).is_dir(),
-        "仅支持已建档的竖屏六目录 short 工程，不自动迁移旧布局",
+        and has_short_layout(root),
+        "仅支持已建档的竖屏 short 独立目录工程，不自动迁移旧布局",
     )
     _require(config.get("profile") in (None, "commerce"), "已有其他 profile，不覆盖")
     _require(
@@ -91,24 +100,25 @@ def enable(root, apply=False):
         "检测到历史带货产物，请先核对配置",
     )
     _safe(root, META)
-    backup = "02_项目/history/studio-before-commerce-" + trace.hash_file(root, "studio.json")[:16] + ".json"
+    backup = "02_项目/history/studio-before-commerce-" + trace.hash_file(root, config_name)[:16] + ".json"
     changed = config.get("profile") != "commerce"
     if apply:
         _safe(root, "02_项目/.commerce-enable.lock")
         with state_io.write_lock(root / "02_项目/commerce-enable"):
-            _require(config == script._load(root, "studio.json"), "工程配置已变，请重新预览")
+            _require(config_name == script.project_file(root, "studio.json")
+                     and config == script._load(root, config_name), "工程配置已变，请重新预览")
             if changed:
                 path = _safe(root, backup)
                 path.parent.mkdir(exist_ok=True)
                 if not path.exists():
                     with path.open("xb") as stream:
-                        stream.write((root / "studio.json").read_bytes())
+                        stream.write((root / config_name).read_bytes())
                 _require(
-                    trace.hash_file(root, backup) == trace.hash_file(root, "studio.json"), "原配置备份核对失败"
+                    trace.hash_file(root, backup) == trace.hash_file(root, config_name), "原配置备份核对失败"
                 )
             script.init_templates(root)
             if changed:
-                state_io.write_json(root / "studio.json", {**config, "profile": "commerce"})
+                state_io.write_json(root / config_name, {**config, "profile": "commerce"})
     return {
         "ok": True,
         "dry_run": not apply,
@@ -181,15 +191,16 @@ def _scope(out, latest, scope, subject, *, required=True):
 
 
 def _script(root, out, now, hashes):
-    for name in ("studio.json", script.SCRIPT, script.BOARD, META + "/product.json",
+    config_name = script.project_file(root, "studio.json")
+    for name in (config_name, script.SCRIPT, script.BOARD, META + "/product.json",
                  META + "/plan.json", META + "/offer.json"):
         state_io.watch_file(root / name, hashes)
-    cfg = script._load(root, "studio.json")
+    cfg = script._load(root, config_name)
     _require(
         cfg.get("profile") == "commerce" and cfg.get("form") == "short" and cfg.get("aspect", "9:16") == "9:16",
         "需要竖屏 short 带货工程",
     )
-    _safe(root, "_tasks.jsonl")
+    _safe(root, script.project_file(root, "_tasks.jsonl"))
     try:
         data = script.validate(root, now, _cache=hashes)
     except ValueError:
@@ -387,13 +398,14 @@ def _release(root, data, out, latest, quick, preparing):
     )
     out["package"] = body
     if not preparing and out["ok"]:
-        saved = script._load(root, RELEASE, optional=True)
+        release = script.release_file(root)
+        saved = script._load(root, release, optional=True)
         if saved is None:
-            _issue(out, "EC-package", "已审，等待 package 生成发布包", state="review", file=RELEASE)
+            _issue(out, "EC-package", "已审，等待 package 生成发布包", state="review", file=release)
         else:
             signed = {**body, "packaged_at": saved.get("packaged_at")}
             if not signed["packaged_at"] or saved != {**signed, "release_sha256": jobs.digest(signed)}:
-                _issue(out, "EC-stale", "发布包内容或审核版本已变化", state="stale", file=RELEASE)
+                _issue(out, "EC-stale", "发布包内容或审核版本已变化", state="stale", file=release)
             else:
                 out["release_sha256"] = saved["release_sha256"]
                 _scope(out, latest, "publish", saved["release_sha256"], required=False)
@@ -409,9 +421,9 @@ def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
         _require(stage in STAGES, "未知带货阶段")
         data = _script(root, out, now or datetime.now(UTC), hashes)
         if stage == "auto":
-            if os.path.lexists(root / RELEASE) or any((root / "04_分镜/成片").glob("*.mp4")):
+            if os.path.lexists(root / script.release_file(root)) or any((root / "04_分镜/成片").glob("*.mp4")):
                 stage = "release"
-            elif (root / "_tasks.jsonl").is_file():
+            elif state_io.project_path(root, "_tasks.jsonl").is_file():
                 stage = "generate"
             else:
                 stage = "script"
@@ -426,7 +438,7 @@ def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
             if out["ok"] and stage in ("render", "release"):
                 _render_data(root, data, out, money, audit)
                 if stage == "release":
-                    state_io.watch_file(_safe(root, RELEASE), hashes)
+                    state_io.watch_file(_safe(root, script.release_file(root)), hashes)
                     _release(root, data, out, latest, quick, preparing)
             changed = audit.changed()
         if changed:
@@ -521,15 +533,16 @@ def package(root, apply=False):
         out, _ = _evaluate(root, "release", preparing=True)
         if not out["ok"]:
             return out
-        old = script._load(root, RELEASE, optional=True)
+        release = script.release_file(root)
+        old = script._load(root, release, optional=True)
         body = out["package"]
-        target = _safe(root, RELEASE)
+        target = _safe(root, release)
         if old:
             unsigned = {k: v for k, v in old.items() if k != "release_sha256"}
             _require(jobs.digest(unsigned) == old.get("release_sha256"), "旧发布包校验失败，请先保存并核对原件")
             if unsigned == {**body, "packaged_at": old.get("packaged_at")}:
                 return check(root, "release", quick=True)
-            archive = _safe(root, "05_发布/history/" + old["release_sha256"] + ".json")
+            archive = _safe(root, script.release_file(root, "history/" + old["release_sha256"] + ".json"))
             archive.parent.mkdir(exist_ok=True)
             if archive.exists():
                 _require(trace._json(archive) == old, "历史归档冲突")
@@ -566,7 +579,7 @@ def selftest():
         assert enable(root)["change"] and not (root / META).exists()
         assert enable(root, True)["change"] and not enable(root)["change"]
         assert not check(root)["ok"] and not check(root, "release")["ok"]
-        assert not (root / RELEASE).exists()
+        assert not (root / script.release_file(root)).exists()
     print("selftest PASS（只读预览、显式启用、模板拦截）")
 
 
@@ -605,7 +618,7 @@ def main(argv=None):
         return 0
     sub = parser.add_subparsers(dest="command", required=True)
     for command, help_text in {
-        "enable": "显式为旧六目录短片开启带货模式并备份原配置",
+        "enable": "显式为已建档短片开启带货模式并备份原配置",
         "check": "检查当前阶段",
         "estimate": "按真实生成任务估算",
         "edit": "输出分轨剪辑单",

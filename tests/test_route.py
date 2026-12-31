@@ -38,7 +38,7 @@ class RoutingTests(unittest.TestCase):
                 argv = route_request(query, root)["init_if_requested"]
                 self.assertFalse(root.exists())
                 subprocess.run(argv, check=True, capture_output=True)
-                cfg = root / "studio.json"
+                cfg = root / ("02_项目/studio.json" if form == "short" else "studio.json")
                 self.assertEqual(json.loads(cfg.read_text(encoding="utf8"))[key], value)
                 if form == "short":
                     cfg.unlink()

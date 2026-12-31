@@ -98,6 +98,31 @@ class ContinuitySourceTests(unittest.TestCase):
                 self.assertEqual(data["shots"][0]["unit"], "本片")
                 self.assertFalse(continuity_source.check_sources(root, data))
 
+    def test_short_nested_ledger_keeps_board_paths_relative_to_project(self):
+        meta = self.root / "02_项目"
+        write(meta / "studio.json", {"form": "short", "schema": 3})
+        (self.root / "03_脚本").mkdir()
+        source = self.root / "04_分镜/短片.json"
+        write(source, board("01"))
+        report = continuity_source.init(self.args)
+        ledger = meta / continuity_source.FILENAME
+        self.assertFalse(self.file.exists())
+        self.assertTrue((meta / f".{ledger.name}.lock").is_file())
+        self.assertEqual(report["findings"][0]["file"], "02_项目/_continuity.json")
+        self.assertEqual(continuity.check(self.root)["findings"][0]["file"], "02_项目/_continuity.json")
+        data = continuity.load(self.root)
+        row = data["shots"][0]
+        self.assertEqual(row["source"], "04_分镜/短片.json")
+        row.update(scene="S1", entry={"scene.light": "暗"}, exit={"scene.light": "暗"})
+        write(ledger, data)
+        write(source, board("01", "雨点落在屋檐。"))
+        self.args.unit, self.args.shot = "本片", "01"
+        self.assertEqual(continuity_source.refresh(self.args)["updated"], 1)
+        self.assertTrue(continuity.check(self.root)["ok"])
+        self.file.touch()
+        with self.assertRaises(ValueError):
+            continuity_source.refresh(self.args)
+
     def test_content_changes_only_affect_one_shot_and_refresh_preserves_state(self):
         self.example()
         original = continuity.load(self.root)

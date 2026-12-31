@@ -54,12 +54,64 @@ def watch_file(path: Path, cache):
     return path
 
 
+SHORT_DIRS = {"final": "05_最终成片", "publish": "06_发布", "keys": "07_云端AI key"}
+_OLD_SHORT_DIRS = {"final": "最终成片", "publish": "05_发布", "keys": "06_云端AI key"}
+
+
+def short_dir(root: Path, kind: str):
+    """已有短片沿用原位。两套并存时不擅自挑选交付或发布包。"""
+    new, old = SHORT_DIRS[kind], _OLD_SHORT_DIRS[kind]
+    if os.path.lexists(root / old):
+        if os.path.lexists(root / new):
+            raise ValueError(f"同时存在 {new} 与 {old}，请先核对并归并")
+        return old
+    return new
+
+
+def short_master(root: Path):
+    """只认独立交付目录中的单个 MP4，不从版本、片段或修改时间推断定稿。"""
+    folder = root / short_dir(root, "final")
+    if not os.path.lexists(folder):
+        return None
+    if not folder.is_dir() or folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError(f"{folder.name} 必须是项目内的普通目录")
+    files = list(folder.iterdir())
+    if not files:
+        return None
+    first = files[0]
+    if (len(files) != 1 or not first.is_file() or first.is_symlink()
+            or first.suffix.lower() != ".mp4" or not first.stat().st_size):
+        raise ValueError(f"{folder.name} 只放一份已验收的完整 MP4，移出片段、旧版和其他附件")
+    return first
+
+
+def project_path(root: Path, name: str) -> Path:
+    """只解析项目级文件，不创建目录。兼容旧位置，防止同一项目拆出两套账。"""
+    root = Path(root)
+    folder = root / "02_项目"
+    old, new = root / name, folder / name
+    if not folder.is_dir():
+        return old
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+        raise ValueError("短视频 02_项目 不能是链接目录")
+    # 工程目录可能暂缺，已有记录仍须命中，不能因缺一层脚本或分镜而新开一本账。
+    classified = ((root / "03_脚本").is_dir() and (root / "04_分镜").is_dir()
+                  or os.path.lexists(folder / "studio.json") or os.path.lexists(new))
+    if not classified:
+        return old
+    if os.path.lexists(old):
+        if os.path.lexists(new):
+            raise ValueError(f"根目录与 02_项目 均有 {name}，请先核对并归并")
+        return old
+    return new
+
+
 def commerce_project(root: Path):
     """计划遗失或标记被移除时仍走带货校验，不退回按分镜登记。"""
     if os.path.lexists(root / "02_项目/commerce"):
         return True
     try:
-        cfg = strict_json((root / "studio.json").read_text(encoding="utf-8-sig"))
+        cfg = strict_json(project_path(root, "studio.json").read_text(encoding="utf-8-sig"))
         if not isinstance(cfg, dict):
             raise TypeError("studio.json 须为对象")
     except FileNotFoundError:

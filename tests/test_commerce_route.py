@@ -1,8 +1,10 @@
 """带货意图分流、工程隔离与看板按业务核验结果展示。"""
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import studio
 
@@ -113,6 +115,25 @@ class CommerceRouteTests(unittest.TestCase):
         html = studio.render_board(status)
         self.assertIn("--stage script", html)
         self.assertNotIn('<td class="y">已核对</td>', html)
+
+    def test_packaged_movie_must_match_classified_delivery(self):
+        root = make_fixture(self.root)
+        folder = root / "05_最终成片"
+        folder.mkdir()
+        master = folder / "交付.mp4"
+        signed = dict(ok=True, script_ready=True, message="发布包已核对",
+                      artifact_sha256=hashlib.sha256(b"approved").hexdigest())
+        with patch("scripts.commerce.check", side_effect=lambda *args, **kwargs: signed.copy()):
+            for content in (None, b"incorrect"):
+                if content:
+                    master.write_bytes(content)
+                info = studio.collect(root)
+                self.assertEqual(info["stages"][-1]["done"], 0)
+                self.assertEqual(info["guide"]["target"], folder.name)
+            master.write_bytes(b"approved")
+            info = studio.collect(root)
+            self.assertEqual(info["stages"][-1]["done"], 1)
+            self.assertEqual(info["guide"]["target"], "05_发布")
 
     def test_board_keeps_internal_delivery_and_external_permission_separate(self):
         info = studio.collect(make_fixture(self.root))

@@ -9,7 +9,7 @@
   2. <项目>/_manifest.json → 每段对应的镜号与产物文件名
   3. <项目>/素材/ 与 场景板/ → 判断引用是否断链
 
-数据文件：<项目>/_impact.json（派生文件，可随时删、可重建，不入 git）
+数据文件：短视频放在 02_项目/_impact.json，旧项目与短剧兼容根目录（可重建索引）
 
 用法：
   python scripts/impact_graph.py build <项目> [--json]
@@ -34,12 +34,12 @@ from pathlib import Path
 
 if __package__:
     from . import check_refs
-    from .state_io import write_json
+    from .state_io import project_path, short_master, write_json
     from .validate_storyboard import load
     from .check_scene_plates import SCENE_REF_RE
 else:
     import check_refs
-    from state_io import write_json
+    from state_io import project_path, short_master, write_json
     from validate_storyboard import load
     from check_scene_plates import SCENE_REF_RE
 
@@ -217,6 +217,10 @@ def build(root: Path):
     # 已出成片的集列表，query 时用来推「成片需重剪」
     finals = []
     for u in units:
+        if u["label"] == "single" and (main := short_master(root)) is not None:
+            finals.append(main.relative_to(root).as_posix())
+            continue
+        # 未交付时仍列出需要重剪的候选片；交付后不再混入试看及旧版。
         fd = u["shots"] / "成片"
         if not fd.is_dir():
             fd = u["dir"] / "成片"
@@ -232,12 +236,12 @@ def build(root: Path):
         "finals": finals,
         "orphans": sorted(orphans), "warnings": warnings,
     }
-    write_json(root / IMPACT_NAME, data)
+    write_json(project_path(root, IMPACT_NAME), data)
     return data
 
 
 def load_impact(root: Path):
-    p = root / IMPACT_NAME
+    p = project_path(root, IMPACT_NAME)
     if not p.is_file():
         return None
     try:
@@ -322,7 +326,7 @@ def cmd_build(args):
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
-    print(f"已建影响面索引：{root / IMPACT_NAME}")
+    print(f"已建影响面索引：{project_path(root, IMPACT_NAME)}")
     print(f"  {n_shots} 镜 · {n_assets} 个素材被引用 · {n_scenes} 个场景被引用")
     for warning in data["warnings"]:
         print(f"  注意：{warning}")
@@ -336,9 +340,14 @@ def cmd_build(args):
 
 def cmd_query(args):
     root = Path(args.root)
-    data = load_impact(root)
+    try:
+        data = load_impact(root)
+    except (ValueError, OSError) as exc:
+        msg = f"无法读取影响面索引：{exc}"
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False) if args.json else msg)
+        return 2
     if data is None:
-        print(f"影响面索引缺失或损坏：{root / IMPACT_NAME}（先跑 build）")
+        print(f"影响面索引缺失或损坏：{project_path(root, IMPACT_NAME)}（先跑 build）")
         return 2
     name = args.asset or args.scene or ""
     if not name:
@@ -425,8 +434,28 @@ def selftest():
         (empty / "素材").mkdir(parents=True)
         d_empty = build(empty)
         assert d_empty["shots"] == {} and d_empty["assets"] == {}
-        print("selftest PASS（7 项：素材定位/场景定位/断链入 orphans/重建刷新/"
-              "与 check_refs 同源/未找到/空项目）")
+        # 8 短视频按项目目录落索引，成片交付后不再把试看计为主片。
+        short = tmp / "短片"
+        for folder in ("02_项目", "03_脚本", "04_分镜/成片", "05_最终成片"):
+            (short / folder).mkdir(parents=True)
+        (short / "04_分镜/分镜.json").write_text(json.dumps({"shots": shots}), encoding="utf-8")
+        (short / "04_分镜/成片/试看.mp4").touch()
+        assert build(short)["finals"] == ["04_分镜/成片/试看.mp4"]
+        assert (short / "02_项目" / IMPACT_NAME).is_file() and not (short / IMPACT_NAME).exists()
+        (short / "05_最终成片/完整.mp4").write_bytes(b"stub")
+        build(short)
+        assert query(load_impact(short), "顾寒")["final_needs_recut"] == ["05_最终成片/完整.mp4"]
+        (short / "05_最终成片").rename(short / "最终成片")
+        assert build(short)["finals"] == ["最终成片/完整.mp4"]
+        (short / "最终成片/副本.mp4").write_bytes(b"stub")
+        try:
+            build(short)
+        except ValueError:
+            assert load_impact(short)["finals"] == ["最终成片/完整.mp4"]
+        else:
+            raise AssertionError("多份成片不应覆盖上次索引")
+        print("selftest PASS（8 项：素材定位/场景定位/断链入 orphans/重建刷新/"
+              "与 check_refs 同源/未找到/空项目/短视频主片）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

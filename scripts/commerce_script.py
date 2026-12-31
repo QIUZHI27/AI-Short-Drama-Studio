@@ -9,11 +9,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import check_refs, generation_trace, short_plan, validate_storyboard
+    from . import check_refs, generation_trace, short_plan, state_io, validate_storyboard
 else:
     import check_refs
     import generation_trace
     import short_plan
+    import state_io
     import validate_storyboard
 
 
@@ -21,6 +22,15 @@ META = "02_项目/commerce"
 SCRIPT = "03_脚本/脚本.md"
 BOARD = "04_分镜/sb.json"
 PACKAGING = {"cover": "封面文案", "copy": "发布文案", "tags": "话题标签", "comment": "评论区引导"}
+
+
+def project_file(root, name):
+    """沿用已有位置，返回供带货路径校验及指纹计算使用的相对路径。"""
+    return state_io.project_path(root, name).relative_to(root).as_posix()
+
+
+def release_file(root, name="release.json"):
+    return state_io.short_dir(root, "publish") + "/" + name
 
 
 def _require(condition, label):
@@ -549,7 +559,7 @@ def validate(root: Path, now: datetime, *, _cache=None) -> dict:
     _require(isinstance(now, datetime) and now.utcoffset() is not None, "now 须包含时区")
     try:
         root = Path(root).resolve(strict=True)
-        cfg = _load(root, "studio.json")
+        cfg = _load(root, project_file(root, "studio.json"))
         _require(cfg.get("form") == "short" and cfg.get("profile") == "commerce"
                  and cfg.get("schema") == 3 and cfg.get("layout", "v3") == "v3" and cfg.get("episodes", 1) == 1
                  and cfg.get("aspect", "9:16") == "9:16", "studio.json 须为竖屏 short 且 profile=commerce")

@@ -14,11 +14,11 @@ from pathlib import Path, PureWindowsPath
 
 if __package__:
     from .input_freeze import sha256_file
-    from .state_io import file_revision, strict_json, watch_file
+    from .state_io import file_revision, project_path, strict_json, watch_file
     from .validate_storyboard import read_text_any, strip_fences
 else:
     from input_freeze import sha256_file
-    from state_io import file_revision, strict_json, watch_file
+    from state_io import file_revision, project_path, strict_json, watch_file
     from validate_storyboard import read_text_any, strip_fences
 
 
@@ -212,7 +212,7 @@ def _compiled(data, root, cache):
         for key in ("intent", "target"):
             watch_file(_file(root, code[key]), cache)
         if "unit" in code:
-            watch_file(Path(root) / "_continuity.json", cache)
+            watch_file(project_path(root, "_continuity.json"), cache)
         compiled = prompt_compiler.compile_spec(root, code["intent"], code["target"], unit=code.get("unit"),
                                                 shot=code.get("shot"), _cache=cache)
         if _canonical(compiled) != _canonical(data):
@@ -366,8 +366,9 @@ def verify(root, *, require_trace=False, _snapshot=None, _cache=None):
     findings, successes = [], []
     hashes = _cache if _cache is not None else {}
     checked = skipped = 0
+    ledger = current_tasks.path.relative_to(root).as_posix()
 
-    def add(rule, message, fix, file="_tasks.jsonl", level="FAIL"):
+    def add(rule, message, fix, file=ledger, level="FAIL"):
         findings.append({"level": level, "rule": rule, "file": file, "line": 0,
                          "msg": message, "fix": fix})
 

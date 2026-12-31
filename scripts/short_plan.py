@@ -23,6 +23,11 @@ import re
 import sys
 from pathlib import Path
 
+if __package__:
+    from .state_io import project_path
+else:
+    from state_io import project_path
+
 # 中文口播语速区间（字/秒）。下限偏保守（含停顿），上限偏激进（快节奏）。
 RATE_MIN, RATE_MAX = 4.0, 4.6
 # 单镜头时长下限：低于此值模型来不及完成切镜（多来源一致口径）
@@ -338,9 +343,13 @@ def main():
             print(f"文件不存在：{p}")
             return 2
         if target is None:
-            cfg = p.parent / "studio.json"
-            if not cfg.is_file() and p.parent.name in ("03_脚本", "04_剧本", "02_剧本", "02_script", "剧本"):
-                cfg = p.parent.parent / "studio.json"
+            parent = p.absolute().parent
+            try:
+                cfg = project_path(parent, "studio.json")
+                if not cfg.is_file() and parent.name in ("03_脚本", "04_剧本", "02_剧本", "02_script", "剧本"):
+                    cfg = project_path(parent.parent, "studio.json")
+            except (ValueError, OSError) as exc:
+                ap.error(f"无法定位 studio.json：{exc}")
             if cfg.is_file():
                 try:
                     config = json.loads(cfg.read_text(encoding="utf-8-sig"))

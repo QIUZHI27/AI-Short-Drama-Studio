@@ -141,6 +141,25 @@ class BlindReviewTests(unittest.TestCase):
             self.assertTrue(blind.report(self.root)["ok"])
         self.assertEqual(blind.report(self.root)["summary"]["voted"], 1)
 
+    def test_short_project_uses_nested_eval_and_reuses_legacy_pairs(self):
+        for name in ("02_项目", "03_脚本", "04_分镜", "05_最终成片"):
+            (self.root / name).mkdir()
+        self.assertEqual(blind.report(self.root)["summary"]["total"], 0)
+        self.assertFalse((self.root / "02_项目/_eval").exists())
+        item = self.prepare()
+        pair = item["pair"]
+        self.assertEqual(item["page"], f"02_项目/_eval/blind/public/{pair}/index.html")
+        self.assertTrue((self.root / item["page"]).is_file())
+        self.assertFalse((self.root / "_eval").exists())
+        self.assertEqual(self.prepare(), {**item, "reused": True})
+        (self.root / "02_项目/_eval").rename(self.root / "_eval")
+        legacy = self.prepare()
+        self.assertEqual(legacy["page"], f"_eval/blind/public/{pair}/index.html")
+        self.assertTrue(legacy["reused"])
+        blind.vote(self.root, pair, "A")
+        self.assertEqual(blind.report(self.root)["summary"]["voted"], 1)
+        self.assertFalse((self.root / "02_项目/_eval").exists())
+
     def test_publish_failures_leave_no_public_orphans(self):
         for target in ("save", "rename"):
             fail = (patch.object(blind, "_save", side_effect=OSError("disk full")) if target == "save"

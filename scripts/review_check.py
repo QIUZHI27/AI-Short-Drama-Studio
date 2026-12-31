@@ -7,7 +7,7 @@
 
 用法：
   python scripts/review_check.py <审查记录.md>
-  python scripts/review_check.py <项目目录>          # 检查 _reviews/ 下全部记录
+  python scripts/review_check.py <项目目录>          # 短视频查 02_项目/_reviews/，兼容根目录
   python scripts/review_check.py selftest
 
 判据（对应 review-rubric.md 第七节，六条）：
@@ -24,6 +24,11 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from .state_io import project_path
+else:
+    from state_io import project_path
 
 VERDICTS = ("APPROVE", "APPROVE_WITH_NOTES", "REVISE", "PROVISIONAL")
 ROW_PASS = ("通过", "PASS", "pass")
@@ -154,16 +159,20 @@ def check_file(path: Path):
 def review_files(src: Path):
     if src.is_file():
         return [src]
-    d = src / "_reviews"
+    d = project_path(src, "_reviews")
     if d.is_dir():
         return sorted(p for p in d.glob("*.md") if p.is_file())
     return []
 
 
 def run(src: Path):
-    files = review_files(src)
+    try:
+        files = review_files(src)
+    except (ValueError, OSError) as exc:
+        print(f"无法定位审查记录：{exc}")
+        return 2
     if not files:
-        print(f"未找到审查记录：{src}（项目模式查 _reviews/*.md）")
+        print(f"未找到审查记录：{project_path(src, '_reviews')}/*.md")
         return 2
     total_err = 0
     for f in files:
@@ -294,8 +303,20 @@ def selftest():
             rc = run(empty)
         assert rc == 2, rc
 
-        print("selftest PASS（11 项：合规/缺证据/PROVISIONAL 自洽/证据不足写明/"
-              "APPROVE 冲突/REVISE 自洽×2/结论越界/缺元信息/项目模式/无记录）")
+        # 12 短片按新目录查找，禁止同时存在两套审查记录而只查其中一套。
+        short = tmp / "短片"
+        for folder in ("02_项目/_reviews", "03_脚本", "04_分镜"):
+            (short / folder).mkdir(parents=True)
+        record = short / "02_项目/_reviews/本片.md"
+        record.write_text(sample_record(), encoding="utf-8")
+        assert review_files(short) == [record]
+        (short / "_reviews").mkdir()
+        with contextlib.redirect_stdout(buf):
+            assert run(short) == 2
+        assert "归并" in buf.getvalue()
+
+        print("selftest PASS（12 项：合规/缺证据/PROVISIONAL 自洽/证据不足写明/"
+              "APPROVE 冲突/REVISE 自洽×2/结论越界/缺元信息/项目模式/无记录/短片目录）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -305,7 +326,7 @@ def main():
         selftest()
         return
     ap = argparse.ArgumentParser(description="审查记录格式机检")
-    ap.add_argument("src", help="审查记录 md 或项目目录（查 _reviews/*.md）")
+    ap.add_argument("src", help="审查记录 md 或项目目录（短视频查 02_项目/_reviews，兼容根目录）")
     args = ap.parse_args()
     sys.exit(run(Path(args.src)))
 

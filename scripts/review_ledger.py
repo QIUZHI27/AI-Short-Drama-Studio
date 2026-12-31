@@ -27,7 +27,7 @@
   # 定稿门禁：有未审阅的镜头则 exit 1，不生成任何东西
   python scripts/review_ledger.py gate <项目目录> [--json]
 
-数据落 <项目目录>/_review_ledger.jsonl（追加写、事件溯源，不覆盖历史）。
+短视频数据落 02_项目/_review_ledger.jsonl，兼容原根目录账本（追加写，不覆盖历史）。
 
 退出码：
   0  通过
@@ -47,6 +47,7 @@ if __package__:
     from .manifest import shot_unit
     from .state_io import (
         append_jsonl,
+        project_path,
         file_revision,
         read_jsonl,
         source_files,
@@ -60,6 +61,7 @@ else:
     from manifest import shot_unit
     from state_io import (
         append_jsonl,
+        project_path,
         file_revision,
         read_jsonl,
         source_files,
@@ -80,7 +82,7 @@ def now():
 
 
 def ledger_path(project: Path) -> Path:
-    return project / LEDGER_NAME
+    return project_path(project, LEDGER_NAME)
 
 
 def _valid_event(ev):
@@ -212,8 +214,8 @@ def cmd_mark(args):
         "note": (args.note or "").strip(),
         "reviewer": args.reviewer or "",
     }
-    lp = ledger_path(project)
     try:
+        lp = ledger_path(project)
         for key in ("shot", "file", "note", "reviewer"):
             generation_trace.check_text(ev[key])
         with write_lock(lp):
@@ -373,7 +375,7 @@ def gate(project: Path, *, allow_empty=False):
     findings = []
 
     def fail(rule, message, fix):
-        findings.append({"level": "FAIL", "rule": rule, "file": LEDGER_NAME, "line": 0,
+        findings.append({"level": "FAIL", "rule": rule, "file": ledger_path(project).relative_to(project).as_posix(), "line": 0,
                          "msg": message, "fix": fix})
 
     if not expected and not allow_empty:

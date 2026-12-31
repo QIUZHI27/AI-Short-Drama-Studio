@@ -28,6 +28,14 @@ def _regular(path, *, directory=False):
     return True
 
 
+def project_file(root, name):
+    """项目级文件下移后，父目录也须满足连续性检查的链接限制。"""
+    path = state_io.project_path(root, name)
+    if path.parent != root:
+        _regular(path.parent, directory=True)
+    return path
+
+
 def _boards(root, unit, cfg):
     folders = [unit["sbd"]]
     if cfg["form"] == "short" and studio.detect_layout(root, cfg) == "v2":
@@ -71,7 +79,7 @@ def _source(row):
 
 def _inventory(root):
     """按集号、分镜文件自然序和 shots 数组原顺序建立索引。"""
-    _regular(root / studio.STUDIO_NAME)
+    _regular(project_file(root, studio.STUDIO_NAME))
     try:
         cfg = studio.load_config(root)
     except studio.ConfigError as exc:
@@ -170,10 +178,10 @@ def register_init(subparsers):
 
 def _target(root):
     root = Path(root).resolve(strict=True)
-    path = root / FILENAME
+    path = project_file(root, FILENAME)
     _regular(path)
-    _regular(root / f".{FILENAME}.lock")
-    return path
+    _regular(path.with_name(f".{FILENAME}.lock"))
+    return root, path
 
 
 def init(args):
@@ -181,10 +189,10 @@ def init(args):
         from .continuity import validate
     else:
         from continuity import validate
-    path = _target(args.root)
+    root, path = _target(args.root)
     if _regular(path):
         raise ValueError("已有 _continuity.json，拒绝覆盖")
-    known = _inventory(path.parent)
+    known = _inventory(root)
     if not known:
         raise ValueError("项目中未发现可绑定的分镜 JSON，请先填写 shots 和 shot_number")
     shots = [{"unit": unit, "shot": shot, **source, "scene": source["scene"] or "待填",
@@ -197,7 +205,8 @@ def init(args):
         state_io.write_json(path, data)
     return {"ok": True, "ready": False, "created": len(shots), "pending": len(shots),
             "findings": [_finding("CS1", f"已建模板，{len(shots)} 镜待填写",
-                                  "补齐场次、入镜与出镜状态，再执行 check", level="WARN")]}
+                                  "补齐场次、入镜与出镜状态，再执行 check", level="WARN",
+                                  file=path.relative_to(root).as_posix())]}
 
 
 def refresh(args):
@@ -207,13 +216,13 @@ def refresh(args):
         from continuity import load
     if not args.reviewed:
         raise ValueError("请先复核本镜状态与相邻镜衔接，确认后加 --reviewed")
-    path = _target(args.root)
+    root, path = _target(args.root)
     key = args.unit, args.shot
     with state_io.write_lock(path):
         if not _regular(path):
             raise ValueError("找不到连续性台账")
-        data = load(path.parent)
-        known = _inventory(path.parent)
+        data = load(root)
+        known = _inventory(root)
         rows = [row for row in data["shots"] if (row["unit"], row["shot"]) == key]
         if len(rows) != 1 or key not in known:
             raise ValueError("所选集与镜号须在台账和分镜中各出现一次")

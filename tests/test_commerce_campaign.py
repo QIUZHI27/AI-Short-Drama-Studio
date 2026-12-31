@@ -61,7 +61,8 @@ class CampaignTests(unittest.TestCase):
                        hook=data["rows"][0]["spoken"], hook_subtitle=data["rows"][0]["subtitle"])
         release.update(overrides)
         release["release_sha256"] = c._digest(release)
-        write(project / c.RELEASE, release)
+        # 旧版 A 与新版变体的发布目录不同。
+        write(project / ("05_发布" if project == self.a else "06_发布") / "release.json", release)
         return release
 
     def approve(self):
@@ -135,7 +136,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(script.validate(self.b, NOW)["rows"][0]["subtitle"], "蓝色款，看这里")
         self.assertEqual({d.name for d in self.b.iterdir() if d.is_dir()}, set(c.studio.SHORT_TOP_DIRS))
         self.assertEqual({f.relative_to(self.b).as_posix() for f in self.b.rglob("*") if f.is_file()},
-                         {"studio.json", c.SCRIPT, c.BOARD, c.META + "variant.json",
+                         {"02_项目/studio.json", c.SCRIPT, c.BOARD, c.META + "variant.json",
                           c.META + "product.json", c.META + "plan.json", "01_资产/front.png", "01_资产/spec.txt"})
         (self.b / "01_资产/front.png").write_bytes(b"changed")
         self.assertEqual(c.variants(self.root, apply=True)["reused"], ["B"])
@@ -255,6 +256,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(created["additional_credits"], 0)
         self.assertEqual((self.b / rel).read_bytes(), (self.a / rel).read_bytes())
         self.assertFalse((self.b / "_tasks.jsonl").exists())
+        self.assertFalse((self.b / "02_项目/_tasks.jsonl").exists())
         data = script.validate(self.b, NOW)
         self.assertNotIn("media_reports", data["plan"])
         tasks = c.commerce_jobs.prepare(self.b, data)
@@ -271,7 +273,7 @@ class CampaignTests(unittest.TestCase):
         self.setup_posts()
         archive = self.a / "05_发布/history"
         archive.mkdir()
-        (self.a / c.RELEASE).rename(archive / (self.a_release["release_sha256"] + ".json"))
+        (self.a / "05_发布/release.json").rename(archive / (self.a_release["release_sha256"] + ".json"))
         old = self.row(observed_at="2025-01-03T00:00:00Z", views="333")
         result = self.report(self.row(), self.row(), old, self.row("B", product_clicks="30"))
         self.assertEqual(result, c.report(self.root, self.csv))

@@ -21,7 +21,7 @@ python scripts/commerce.py check A --stage script --json
 python scripts/studio.py check A --json
 ```
 
-第一条命令新建六目录工程。已有六目录短片先用 `python scripts/commerce.py enable A` 预览，明确升级后加 `--apply`。空模板故意不能通过。补齐商品卡、镜头计划、脚本和画面稿后再执行两项检查。单独的 `--stage script` 只验资料与文字，不能代表实拍、渲染或批准完成。
+第一条命令新建七目录工程。已有独立目录的短片先用 `python scripts/commerce.py enable A` 预览，明确升级后加 `--apply`。空模板故意不能通过。补齐商品卡、镜头计划、脚本和画面稿后再执行两项检查。单独的 `--stage script` 只验资料与文字，不能代表实拍、渲染或批准完成。
 
 ## 商品与证据
 

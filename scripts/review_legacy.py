@@ -20,12 +20,12 @@ def _jump(time, frame, text, roi=None):
             f'<b>{float(time):.3f}s{label}</b> {escape(text)}</button>')
 
 
-def media_page(data, tag):
+def media_page(data, tag, *, depth=3):
     source = data["source"]
     signals, sem = data["signals"], data["semantics"]
     v = signals["video"]
     path = generation_trace.relative_path(source["path"])
-    src = "../../../" + quote(path, safe="/")
+    src = "../" * depth + quote(path, safe="/")
     title = f'{source["unit"]} / {source["shot"]} · 第 {source["attempt"]} 次' if "unit" in source else Path(path).name
     notes = []
     for f in data["findings"]:

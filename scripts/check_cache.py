@@ -290,7 +290,7 @@ def _restore(check, key, entry):
 
 def execute(root, checks, jobs, run):
     """按原下标合并命中项与现有执行器结果。缓存不可用时保留全量检查的行为。"""
-    path = root / ".studio" / FILENAME
+    path = state_io.project_path(root, ".studio") / FILENAME
     try:
         stored = _read(path)
     except ERRORS:

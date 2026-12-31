@@ -19,7 +19,8 @@ def _directory(root, tag, create=False):
     if not isinstance(tag, str) or not generation_trace.HEX.fullmatch(tag):
         raise ValueError("请填写完整的质检报告 SHA-256")
     base = Path(root).resolve(strict=True)
-    for part in ("_eval", "media", tag):
+    folder = state_io.project_path(base, "_eval") / "media" / tag
+    for part in folder.relative_to(base).parts:
         base /= part
         if create and part != tag:
             base.mkdir(exist_ok=True)
@@ -44,7 +45,8 @@ def load(root, tag):
 
 def save(root, report, tag):
     target = _directory(root, tag, create=True)
-    page = _bound_page(report, tag)
+    relative = target.relative_to(Path(root).resolve(strict=True))
+    page = _bound_page(report, tag, depth=len(relative.parts))
     if not target.exists():
         # 先在私有临时目录里完成两份文件，最终只发布完整的目录。
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -59,26 +61,28 @@ def save(root, report, tag):
     verify_page(root, tag, report)
     if load(root, tag) != report:
         raise ValueError("已有报告与本次结果不符，未覆盖")
-    return f"_eval/media/{tag}/index.html"
+    return (relative / "index.html").as_posix()
 
 
 def verify_page(root, tag, report):
-    path = generation_trace._file(_directory(root, tag), "index.html")
-    if path.stat().st_nlink != 1 or path.read_bytes() != _bound_page(report, tag).encode("utf-8"):
+    folder = _directory(root, tag)
+    depth = len(folder.relative_to(Path(root).resolve(strict=True)).parts)
+    path = generation_trace._file(folder, "index.html")
+    if path.stat().st_nlink != 1 or path.read_bytes() != _bound_page(report, tag, depth=depth).encode("utf-8"):
         raise ValueError("回看片页内容已变化或模板已更新，请核对本地副本")
 
 
-def _bound_page(report, tag):
+def _bound_page(report, tag, *, depth=3):
     # 模板版本跟随已绑定指纹的报告；不能仅凭页面自身的内容决定校验方式。
     if "page_version" not in report:
         if __package__:
             from . import review_legacy
         else:
             import review_legacy
-        return review_legacy.media_page(report, tag)
+        return review_legacy.media_page(report, tag, depth=depth)
     if type(report["page_version"]) is not int or report["page_version"] != 2:
         raise ValueError("无法识别回看片页版本")
-    return render(report, tag)
+    return render(report, tag, depth=depth)
 
 
 def _jump(time, frame, text, roi=None):
@@ -88,11 +92,11 @@ def _jump(time, frame, text, roi=None):
             f'{ui.icon("cue")}<b>{float(time):.3f}s{label}</b><span>{escape(text)}</span></button>')
 
 
-def render(data, tag):
+def render(data, tag, *, depth=3):
     source, signals, sem = data["source"], data["signals"], data["semantics"]
     v = signals["video"]
     path = generation_trace.relative_path(source["path"])
-    src = "../../../" + quote(path, safe="/")
+    src = "../" * depth + quote(path, safe="/")
     title = f'{source["unit"]} / {source["shot"]} · 第 {source["attempt"]} 次' if "unit" in source else Path(path).name
     notes = []
     for f in data["findings"]:

@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.6.0
+  version: 4.7.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -23,18 +23,15 @@ metadata:
 | 形态 | `form` | 骨架 | 阶段视图 | 执行器 |
 |---|---|---|---|---|
 | **短剧**（默认） | `drama` | 11 目录 + 集级子目录（`第N集/`），逐集解锁 | 十段路由 | 本仓脚本 |
-| **短视频** | `short` | **独立 6 目录**（`01_资产/02_项目/03_脚本/04_分镜/05_发布/06_云端AI key/`），无集子目录，单条交付 | 十段路由（首末段改名脚本台/发布台），09 段含双轨审核 | 本仓脚本 |
+| **短视频** | `short` | **独立 7 目录**（`01_资产/02_项目/03_脚本/04_分镜/05_最终成片/06_发布/07_云端AI key/`），无集子目录，单条交付 | 十段路由（首末段改名脚本台/发布台），09 段含双轨审核 | 本仓脚本 |
 | **视频复刻** | `replica` | `00_输入/01_切片/02_提示词/03_一采/04_审核/05_任务记录/06_二采/07_人物替换/08_云端AI key/` | **七步流程** | 外部技能（本仓只做治理层识别） |
 
-**单品带货**沿用短视频六目录。路由返回 `profile=commerce` 时，先读 [带货流程](references/commerce-video.md)，新作品用 `studio.py init 作品目录 --form short --profile commerce --target 15`，时长按实际需求填写。只写稿时交付脚本、证据和缺拍清单。多个版本保留 `variant_count`，先做 A，获准后再建独立变体。现有普通短片先用 `commerce.py enable 作品目录 --dry-run` 预览。单纯调研、主图、选品跳过制作，系列短剧和原片复刻沿用原入口。带货工程用 `commerce.py check 作品目录 --stage release --json` 复核交付。人工分别核对商品、逐段、整片与披露方式。费用、素材外传、对外发布各自确认，不能将脚本通过、渲染成功或生成内部发布包视作授权。
-
-- **怎么选**：一次交付多集且角色延续 → 短剧；单条 ≤60 秒 → 短视频。**目录名完全不同**（2026-12-06 起），短剧 11 目录见「项目层」节，短视频 6 目录见上表。脚本仅凭顶层目录名即可判形态（`detect_form_by_dirs`），已有 studio.json 时优先读配置，冲突先核对。
-- 短视频想扩成系列：跑 `studio.py init` 新建短剧项目，把 6 目录内容按对照搬过去（脚本 → `04_剧本/第1集/剧本.md`，素材 → `05_资产/`，分镜 → `07_分镜/第1集/`）。**不再「原地升级」**——完全隔离的代价就是扩系列要换骨架。
-- 短视频 6 目录里没有「故事/表演/场景板/提示词」独立层：概念与角色写进 `02_项目/`，表演并进 `03_脚本/`，提示词直接写在脚本的分镜表里。
-- 旧短视频项目（共用七目录名）跑 `python scripts/migrate_short_layout.py <目录> --apply` 迁到新骨架；移动非删除、旧目录落 `_迁移备份-<时间戳>/`、文件数与哈希逐条对账。不迁也能继续读（`form=short` + 旧布局兼容），但「完全隔离」只对新骨架成立。
+**单品带货**沿用短视频七目录。路由返回 `profile=commerce` 时，先读 [带货流程](references/commerce-video.md)，新作品用 `studio.py init 作品目录 --form short --profile commerce --target 15`，时长按实际需求填写。只写稿时交付脚本、证据和缺拍清单。多个版本保留 `variant_count`，先做 A，获准后再建独立变体。现有普通短片先用 `commerce.py enable 作品目录 --dry-run` 预览。单纯调研、主图、选品跳过制作，系列短剧和原片复刻沿用原入口。带货工程用 `commerce.py check 作品目录 --stage release --json` 复核交付。人工分别核对商品、逐段、整片与披露方式。费用、素材外传、对外发布各自确认，不能将脚本通过、渲染成功或生成内部发布包视作授权。
+- **形态选择**。多集且角色延续用短剧，单条 ≤60 秒用短视频。`detect_form_by_dirs` 可按目录识别，已有 `studio.json` 时优先读配置，冲突先核对。短片扩成系列时另建短剧工程，按[目录对照](references/studio-workflow.md#六另一种形态短视频)转入脚本、素材和分镜，保留原工程。
+- **短视频交付和修订均须归类**。作品根只留分类目录。`02_项目/` 放配置、播放页、账本与锁、审核、`_eval/` 和历史，`03_脚本/` 放脚本、字幕及 `提示词/` 下的 TXT 和复制页，`04_分镜/` 放分镜、工程各版、试看和片段。`05_最终成片/` 只放一份最新验收的完整 MP4，封面文案等另入 `06_发布/`。换版先保留旧稿，再核对主片指纹、时长和全部活动链接。详见[短视频归档与验收](references/short-video-studio.md#七发布台单条短视频的交付不止成片)。
+- 旧短视频项目（共用七目录名）先跑 `python scripts/migrate_short_layout.py <目录>` 预演，核对后加 `--apply` 迁到新骨架；移动非删除、旧目录落 `02_项目/history/_迁移备份-<时间戳>/`、文件数与哈希逐条对账。不迁也能继续读（`form=short` + 旧布局兼容），但「完全隔离」只对新骨架成立。
 - **复刻**由外部技能执行。切镜用 `shot-cut-calibrator`，一采和二采用 `viggle-first-pass-automation`，提示词用 `viggle-remake-prompt`。本仓识别作品形态，用 `studio.py status` 和 `studio.py board` 展示七步进度。切片确认、整片和逐片审核须由用户完成。
-
-工作方式不是「挑一条路线走到底」，也**不是必须先补齐所有上游**：一项目一目录，十个阶段各自有产物与门禁，**可以从任意一段进入，上游改动只把下游标为过期**。
+- **接续方式**。一项目一目录，可从任意阶段进入。上游修改时只标记受影响的下游产物过期。
 
 > **策划层指针**：选题、市场情报、IP 定位、故事架构、节奏地图、多集规划（真人短剧与漫剧共用的红果/抖音投放打法）用 `onlyshot-drama` 技能；本技能负责工作室化制作——概念定稿、剧本落地、资产、表演、分镜、出片与排障。串联方式：onlyshot-drama 产出选题与大纲 → 本技能从 01 或 04 段开工。
 
@@ -156,9 +153,9 @@ metadata:
 | 「这部长篇小说怎么切成 24 集」 | `scripts/novel_index.py candidates`（只给章节区间） |
 | 「这批片子我看过了，帮我记录验收」 | `scripts/review_ledger.py mark`（视觉验收账本） |
 | 「我要做一部多集短剧，角色要跨集延续」 | **短剧形态** → `studio.py init <目录> --episodes N`（11 目录 + 第N集/） |
-| 「就做一条 60 秒以内的短视频，单条交付」 | **短视频形态** → `studio.py init <目录> --form short --target 60`（独立 6 目录） |
+| 「就做一条 60 秒以内的短视频，单条交付」 | **短视频形态** → `studio.py init <目录> --form short --target 60`（独立 7 目录） |
 | 「把这条视频里的人换成我的人物，运镜保留」 | **视频复刻形态** → 外部技能七步（下节「复刻入口」） |
-| 「旧短视频项目想用新骨架」 | `scripts/migrate_short_layout.py <目录> --apply` |
+| 「短视频仍用短剧共用目录，想迁到独立骨架」 | `scripts/migrate_short_layout.py <目录> --apply` |
 
 ### 复刻入口（本仓不执行，只识别）
 
@@ -281,7 +278,7 @@ metadata:
 - **技法 B（宫格直生）**：只有梗概时，读 `references/grid-storyboard.md` 生成宫格 JSON（9 宫格配 15s 最稳），拼图用 `scripts/make_grid.py`，一张图直出片段。
 - **每镜先出关键帧**：1–4 张候选、选优作该镜首帧；构图问题在静态图上改（成本约视频段 1/20）。8 段式写法见 `references/frame-industrial.md`。
 - **运镜写到可执行**：只写「缓慢推进」模型自己定速度与落点，必写起点景别、终点景别、耗时三参数；焦距毫米数、环绕半径是设计自用值，写进提示词通常变空词（见 `references/camera-grammar.md`）。
-- **交稿**。新短剧放在 `08_提示词/第N集/`，沿用旧项目时按实际目录写。每镜保留镜号、引用资产版本和表演来源。短视频把视频提示词写进 `03_脚本/脚本.md` 的分镜表。动作连续时对齐上一镜末态与下一镜起点，见 `references/prompt-craft.md` 第九节的四镜范例。
+- **交稿**。新短剧放在 `08_提示词/第N集/`，沿用旧项目时按实际目录写。每镜保留镜号、引用资产版本和表演来源。短视频把视频提示词写进 `03_脚本/脚本.md` 的分镜表，独立复制稿和页面放入 `03_脚本/提示词/`。动作连续时对齐上一镜末态与下一镜起点，见 `references/prompt-craft.md` 第九节的四镜范例。
 
 **门禁**。先跑 `python scripts/validate_storyboard.py sb.json --no-log` 并审核关键帧。视频稿用 `python scripts/lint_prompt.py --text 镜头.md --line general`，短视频表格用 `python scripts/lint_prompt.py --table 脚本.md`。逐镜修复 FAIL，复核 WARN。
 
@@ -476,7 +473,7 @@ metadata:
 | `scripts/novel_index.py` | 原著结构索引：编码识别、章节切分、情节点带 quote+offset 可回查、分集章节区间建议；用创作词黑名单锁住与 onlyshot-drama 的职责边界 |
 | `scripts/check_skill.py` | 技能自身体检（其余脚本查项目产物，本脚本查技能本体）：front-matter 白名单、name/description 规范、reference 孤儿与死链、脚本索引覆盖、长文 TOC；`--json` 机读 |
 | `scripts/migrate_storyboard.py` | 老分镜 JSON 补 `scene_id`（C11 覆盖对账前置）：显式 `--segments` 或 `--infer` 均分（猜测需核对）；默认干跑、`--apply` 写盘并自动备份、`--verify` 只查完整性 |
-| `scripts/migrate_short_layout.py` | 短视频项目从共用七目录迁到独立 6 目录骨架：移动非删除、旧目录落 `_迁移备份-<时间戳>/`、迁移前落清单（path+size+sha256）、迁移后逐条对账；幂等（已是新骨架直接跳过）、目标冲突时停手不覆盖；默认预演、`--apply` 执行 |
+| `scripts/migrate_short_layout.py` | 短视频项目从共用七目录迁到独立 7 目录骨架：移动非删除、旧目录落 `02_项目/history/_迁移备份-<时间戳>/`、迁移前落清单（path+size+sha256）、迁移后逐条对账；幂等（已是新骨架直接跳过）、目标冲突时停手不覆盖；默认预演、`--apply` 执行 |
 | `scripts/add_toc.py` | 维护脚本：给 >100 行的 reference 批量补顶部目录（幂等、`--dry-run` 预演），配套官方「长文应给 TOC」要求 |
 | `scripts/run_trigger_eval.py` | 触发评测：检验 description 与触发话术是否自洽——话术落点非空、落点文件真实存在、话术不重复、description 覆盖话术用到的关键词；离线档免模型，`--live` 需 claude CLI（缺通道明确报错不假绿） |
 | `scripts/check_contract.py` | CLI 契约机检：I1 关键脚本无参必须 exit 2（防假绿）、I2 exit 0/1 时 `--json` 必须可解析；把 `references/cli-contract.md` 的约定变成 CI 可跑的断言 |
@@ -488,6 +485,7 @@ metadata:
 工作流副本、出处与模型依赖见 [workflows/README.md](workflows/README.md)。Krea2 首帧、一采与二采文件是 UI 格式，向 ComfyUI 提交前须用 `ui_workflow.load_api()` 转换。
 
 ## 更新记录
+**4.7.0**（2027-01-01）短视频统一按七个目录归类。`05_最终成片/` 只放一份已验收的完整 MP4，播放页、账本、配置和质检归入 `02_项目/`，独立提示词归入 `03_脚本/提示词/`。看板、双轨审核和影响图优先识别主片，带货交付核对发布包中的成片指纹。旧工程沿用已有路径。
 **4.6.0**（2026-12-26）制作看板可在修复建议和受影响剧集间跳转，取消定位后保留筛选。双轨审核用一个播放器按需切换整片和片段，修复跨目录链接及段号与版本号混淆。盲评支持联动回放、倍速与单侧听音。实片可按时间点复查观察区域，带货审片可按报价或主张筛选并逐镜回放。页面勾选和偏好选择不写入正式审核记录。v4.5.0 的实片报告和带货收据仍按原页面复验。
 
 **4.5.0**（2026-12-26）建档能识别中文集数和时长，查询进度、待回执或漏审只读现有记录。短剧可用 `status` 和 `check` 的 `--episode N` 聚焦一集，`--brief` 先给下一步或待修位置。空白剧本模板会提示补写。短剧和短片用 `board --check` 生成可筛选的离线看板，检查失败也能查看。`--require-review` 仍核对全项目。复刻看板展示七步进度，审核仍由用户在外部技能中完成。

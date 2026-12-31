@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import studio
+from scripts import dual_review, review_ledger, studio, task_ledger
 
 
 class FlowCase(unittest.TestCase):
@@ -206,8 +206,10 @@ class Handoff(FlowCase):
     def test_short_publish_and_commerce_never_authorize(self):
         self.call("init", self.root, "--form", "short", "--target", "18")
         self.put("04_分镜/成片/已有.mp4")
-        self.assertEqual(studio.collect(self.root)["guide"]["target"], "05_发布")
-        self.put("05_发布/封面.png")
+        self.assertEqual(studio.collect(self.root)["guide"]["target"], "04_分镜/成片")
+        self.put("05_最终成片/本片.mp4", "master")
+        self.assertEqual(studio.collect(self.root)["guide"]["target"], "06_发布")
+        self.put("06_发布/封面.png")
         self.assertEqual(studio.collect(self.root)["guide"]["kind"], "review")
         self.call("status", self.root, "--episode", "1", code=2)
         shop = self.base / "电商"
@@ -216,6 +218,82 @@ class Handoff(FlowCase):
         self.assertEqual(step["target"], "02_项目/commerce/product.json")
         self.assertEqual(step["argv"][-2:], ["--stage", "script"])
         self.assertNotIn("approve", step["argv"])
+
+    def test_short_project_keeps_the_root_clear(self):
+        self.call("init", self.root, "--form", "short", "--target", "25")
+        self.call("board", self.root)
+        project = self.root / "02_项目"
+        self.assertTrue((project / "studio.json").is_file())
+        self.assertTrue((project / ".studio/board.html").is_file())
+        self.assertTrue((self.root / "03_脚本/提示词").is_dir())
+        self.assertEqual(review_ledger.ledger_path(self.root), project / "_review_ledger.jsonl")
+        ledger = str(studio.HERE / "task_ledger.py")
+        submit = [sys.executable, "-B", ledger, "submit", str(self.root), "--unit", "本片", "--shot", "S1"]
+        subprocess.run(submit, capture_output=True, check=True)
+        self.assertTrue((project / "._tasks.jsonl.lock").is_file())
+        self.assertEqual(studio.collect(self.root)["guide"]["target"], "02_项目/_tasks.jsonl")
+        self.assertEqual({p.name for p in self.root.iterdir()}, set(studio.SHORT_TOP_DIRS))
+        self.assertTrue(all(p.is_dir() for p in self.root.iterdir()))
+        # 根部与分类目录有两本账时，不能向任一边追加。
+        self.put("_tasks.jsonl", "{}\n")
+        before = self.snapshot()
+        self.assertNotEqual(subprocess.run(submit, capture_output=True).returncode, 0)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_missing_short_directories_do_not_split_records_or_promote_a_preview(self):
+        self.call("init", self.root, "--form", "short")
+        self.put("04_分镜/成片/试看.mp4", "excerpt")
+        self.put("06_发布/文案.md", "copy")
+        (self.root / "05_最终成片").rmdir()
+        info = studio.collect(self.root)
+        self.assertEqual(info["stages"][-1]["done"], 0)
+        self.assertEqual(info["guide"]["target"], "04_分镜/成片")
+        path = self.put("02_项目/_tasks.jsonl")
+        (self.root / "02_项目/studio.json").unlink()
+        (self.root / "03_脚本").rename(self.root / "待恢复")
+        self.assertEqual(task_ledger.ledger_path(self.root), path)
+
+    def test_short_delivery_is_unique_and_separate_from_review_cuts(self):
+        self.call("init", self.root, "--form", "short")
+        shots = self.root / "04_分镜"
+        preview = self.put("04_分镜/成片/复看.mp4", "excerpt")
+        self.put("06_发布/文案.md", "copy")
+        self.assertEqual(dual_review.collect(shots)["whole"], [preview])
+        self.assertEqual(studio.collect(self.root)["stages"][-1]["done"], 0)
+        master = self.put("05_最终成片/全片.mp4", "approved")
+        self.assertEqual(dual_review.collect(shots)["whole"], [master])
+        info = studio.collect(self.root)
+        self.assertEqual(info["episodes_detail"][0]["delivery"], "05_最终成片/全片.mp4")
+        self.assertEqual(info["guide"]["target"], "05_最终成片")
+        self.assertEqual(info["stages"][-1]["done"], 1)
+        for invalid in ("旧版.mp4", "复看.html", "字幕.srt"):
+            extra = self.put("05_最终成片/" + invalid, "extra")
+            with self.assertRaisesRegex(ValueError, "只放一份"):
+                studio.collect(self.root)
+            with self.assertRaisesRegex(ValueError, "只放一份"):
+                studio.run_check(self.root)
+            extra.unlink()
+        master.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "只放一份"):
+            dual_review.collect(shots)
+
+    def test_old_short_keeps_config_ledgers_and_paths(self):
+        for folder in ("01_资产", "02_项目", "03_脚本", "04_分镜", "05_发布", "06_云端AI key"):
+            (self.root / folder).mkdir(parents=True)
+        self.put("studio.json", '{"schema":3,"form":"short","target_seconds":12}')
+        self.put("最终成片/原片.mp4", "approved")
+        self.put("_tasks.jsonl")
+        self.put("_review_ledger.jsonl")
+        before = self.snapshot()
+        self.call("init", self.root, "--form", "short")
+        self.assertEqual(studio.collect(self.root)["guide"]["target"], "05_发布")
+        self.assertEqual(dual_review.collect(self.root / "04_分镜")["whole"], [self.root / "最终成片/原片.mp4"])
+        self.assertEqual(review_ledger.ledger_path(self.root), self.root / "_review_ledger.jsonl")
+        self.assertEqual(task_ledger.ledger_path(self.root), self.root / "_tasks.jsonl")
+        self.assertEqual(self.snapshot(), before)
+        (self.root / "05_最终成片").mkdir()
+        with self.assertRaisesRegex(ValueError, "同时存在"):
+            studio.collect(self.root)
 
     def test_recover_does_not_trigger_resubmission(self):
         self.call("init", self.root)

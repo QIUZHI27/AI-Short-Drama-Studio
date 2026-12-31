@@ -128,6 +128,22 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["shots"]["hook"], [30, 40])
 
+    def test_short_config_under_project_and_ambiguous_duplicate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "03_脚本/脚本.md"
+            script.parent.mkdir()
+            script.write_text("## 钩子\n她来了。\n## 口播\n风停了。", encoding="utf-8")
+            (root / "02_项目").mkdir()
+            (root / "02_项目/studio.json").write_text('{"target_seconds": 9}', encoding="utf-8")
+            result = self.cli("--script", script, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["target"], 9)
+            (root / "studio.json").write_text('{"target_seconds": 3}', encoding="utf-8")
+            result = self.cli("--script", script, "--json")
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_invalid_target_is_usage_error(self):
         for value in ("0", "-2", "nan", "inf"):
             with self.subTest(value=value):

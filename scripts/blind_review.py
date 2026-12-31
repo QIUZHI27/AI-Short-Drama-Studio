@@ -28,7 +28,6 @@ else:
 
 CHOICES = ("A", "B", "tie", "both_bad")
 PAIR = re.compile("[a-f0-9]{32}")
-BASE = Path("_eval/blind")
 VIDEO = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 
 
@@ -54,7 +53,7 @@ def _safe(path):
 
 def _dirs(root, create=False):
     _require(root.is_dir(), "项目目录不存在")
-    base = root / BASE
+    base = state_io.project_path(root, "_eval") / "blind"
     private, public = base / "private", base / "public"
     for path in (base.parent, base, private, public):
         _safe(path)
@@ -206,7 +205,7 @@ def prepare(root, unit, shot, attempts):
             if (data["unit"], data["shot"], data["attempts"]) == (unit, shot, attempts):
                 _require(not (private / f"{pair}.vote.json").exists(), "此对照已投票")
                 _check(root, public, pair, data, history)
-                return _prepared(pair, True)
+                return _prepared(root, public, pair, True)
         # 数量相等时随机，下一对补齐较少的一侧。同一对再次打开沿用原顺序。
         imbalance = 2 * sum(m["newer_a"] for m in maps.values()) - len(maps)
         newer_a = imbalance < 0 if imbalance else bool(secrets.randbits(1))
@@ -238,11 +237,12 @@ def prepare(root, unit, shot, attempts):
             except OSError:
                 mapping.unlink(missing_ok=True)
                 raise
-    return _prepared(pair, False)
+    return _prepared(root, public, pair, False)
 
 
-def _prepared(pair, reused):
-    return {"ok": True, "pair": pair, "page": f"_eval/blind/public/{pair}/index.html", "reused": reused}
+def _prepared(root, public, pair, reused):
+    page = (public / pair / "index.html").relative_to(root).as_posix()
+    return {"ok": True, "pair": pair, "page": page, "reused": reused}
 
 
 def vote(root, pair, choice, reviewer=None):
@@ -324,16 +324,18 @@ def report(root):
     result = {"ok": True, "summary": summary, "findings": [], "pairs": [], "by_model": [],
               "groups": {"prompt_only": _count(), "mixed": _count()}}
     models, cache = {}, {}
+    location = "."
 
     def invalid(message):
         result["ok"] = False
-        result["findings"].append({"level": "FAIL", "rule": "B01", "file": BASE.as_posix(),
+        result["findings"].append({"level": "FAIL", "rule": "B01", "file": location,
                                    "line": 0, "msg": message, "fix": "核对原始回执、盲评副本和私有映射"})
         summary["invalid"] += 1
 
     try:
-        history = _history(root)
         private, public = _dirs(root)
+        location = public.parent.relative_to(root).as_posix()
+        history = _history(root)
         maps = _maps(private)
     except (ValueError, OSError, RecursionError):
         invalid("任务台账或盲评记录损坏，未计算偏好")
@@ -552,7 +554,7 @@ def selftest():
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         assert report(root)["summary"]["total"] == 0
-        assert not (root / BASE).exists()
+        assert not (root / "_eval").exists()
         pair = secrets.token_hex(16)
         names = _names(pair, [{"artifact": "原始1.mp4"}, {"artifact": "原始2.mp4"}])
         page = _page(pair, names).decode("utf-8")

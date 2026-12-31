@@ -124,6 +124,11 @@ class CommerceIntegrationTests(unittest.TestCase):
     def test_new_project_templates_and_blockers(self):
         new = self.root.parent / "新工程"
         self.cli("studio", "init", new, "--form", "short", "--profile", "commerce", "--target", "15")
+        self.assertTrue((new / "02_项目/studio.json").is_file())
+        self.assertTrue((new / "05_最终成片").is_dir())
+        self.assertTrue((new / "06_发布").is_dir())
+        self.assertTrue((new / "07_云端AI key").is_dir())
+        self.assertFalse(any(p.is_file() for p in new.iterdir()))
         self.assertIn("| 主张 |", (new / SCRIPT).read_text(encoding="utf8"))
         report = self.cli("commerce", "check", new, "--stage", "script", "--json", code=1)
         self.assertTrue(any("sku_id" in key for key in report["missing"]))
@@ -131,6 +136,31 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.assertFalse(report["script_ready"])
         self.cli("studio", "init", self.root.parent / "普通", "--form", "short", "--target", "15")
         self.assertFalse((self.root.parent / "普通" / META).exists())
+
+    def test_classified_project_uses_its_config_lock_and_release_folder(self):
+        cfg = self.root / "02_项目/studio.json"
+        (self.root / "studio.json").rename(cfg)
+        (self.root / "05_发布").rename(self.root / "06_发布")
+        (self.root / "06_云端AI key").rename(self.root / "07_云端AI key")
+        (self.root / "05_最终成片").mkdir()
+        data = _read(cfg)
+        data.pop("profile")
+        _write(cfg, data)
+        self.assertTrue(c.enable(self.root, True)["change"])
+        self.assertEqual(_read(cfg)["profile"], "commerce")
+        self.mock_output()
+        self.decide("product", "segments", "whole", "disclosure")
+        first = c.package(self.root, True)
+        self.assertTrue(first["ok"], first)
+        self.assertTrue((self.root / "02_项目/._tasks.jsonl.lock").is_file())
+        self.assertTrue((self.root / "06_发布/release.json").is_file())
+        self.assertFalse(any(p.is_file() for p in self.root.iterdir()))
+        self.assertFalse(any((self.root / "05_最终成片").iterdir()))
+        self.decide("segments")
+        self.assertTrue(c.package(self.root, True)["ok"])
+        self.assertTrue((self.root / "06_发布/history" / (first["release_sha256"] + ".json")).is_file())
+        (self.root / "05_发布").mkdir()
+        self.assertFalse(c.check(self.root, "release")["ok"])
 
     def test_script_and_status_cannot_be_confused_with_delivery(self):
         self.assertTrue(c.check(self.root)["ok"])
@@ -151,6 +181,7 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.plan.parent.rename(self.plan.parent.with_name("backup"))
         self.cli("task_ledger", *self.submit[:6], "--model", "demo", "--prompt-sha", "1234", code=3)
         self.assertFalse((self.root / "_tasks.jsonl").exists())
+        self.assertFalse((self.root / "02_项目/_tasks.jsonl").exists())
 
     def test_real_ledger_preflight_duplicate_and_return(self):
         self.job()
@@ -162,6 +193,8 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.decide("transfer")
         self.cli("task_ledger", *self.submit, "--est-credits", "0", code=3)
         self.cli("task_ledger", *self.submit)
+        self.assertTrue((self.root / "02_项目/_tasks.jsonl").is_file())
+        self.assertFalse((self.root / "_tasks.jsonl").exists())
         self.cli("task_ledger", *self.submit, "--force", code=3)
         self.assertEqual(c.estimate(self.root)["reserved"], 130)
         plan = _read(self.plan)
@@ -189,6 +222,8 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.assertFalse(c.check(self.root, "generate")["ok"])
 
     def test_request_replay_is_a_receipt_and_never_a_new_budget_approval(self):
+        # 老项目已有根账本，任务和审批都须沿用它的锁。
+        (self.root / "_tasks.jsonl").touch()
         self.job()
         args = (*self.submit, "--request-id", "job-1-submit", "--json")
         self.assertFalse(self.cli("task_ledger", *args, code=3)["ok"])
@@ -202,6 +237,9 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.assertTrue(self.cli("task_ledger", *args)["replayed"])
         self.cli("task_ledger", *self.submit, "--request-id", "job-2-submit", "--json", code=3)
         self.assertEqual(len((self.root / "_tasks.jsonl").read_bytes().splitlines()), 2)
+        self.assertTrue((self.root / "._tasks.jsonl.lock").is_file())
+        self.assertFalse((self.root / "02_项目/._tasks.jsonl.lock").exists())
+        self.assertFalse((self.root / "02_项目/_tasks.jsonl").exists())
 
     def test_generation_and_approval_writes_are_serialized(self):
         with (c._lock(self.root), self.assertRaises(TimeoutError),
@@ -355,7 +393,7 @@ class CommerceIntegrationTests(unittest.TestCase):
         self.assertNotIn("publish", c.check(self.root, "release")["scopes"])
         self.decide("product", "segments", "whole", "disclosure")
         self.assertTrue(c.package(self.root)["ok"])
-        self.assertFalse((self.root / c.RELEASE).exists())
+        self.assertFalse((self.root / "05_发布/release.json").exists())
         packaged = c.package(self.root, True)
         self.assertFalse(packaged["publication_authorized"])
         self.decide("publish")

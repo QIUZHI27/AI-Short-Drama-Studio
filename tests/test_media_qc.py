@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 from scripts import (
     generation_trace,
@@ -171,6 +172,42 @@ class QualityWorkflowTests(unittest.TestCase):
         for unknown in (True, 2.0, "2", 3):
             with self.subTest(version=unknown), self.assertRaisesRegex(ValueError, "版本"):
                 self.save({**report, "page_version": unknown})
+
+    def test_short_report_location_depth_and_frozen_legacy_template(self):
+        for name in ("02_项目", "03_脚本", "04_分镜", "05_最终成片"):
+            (self.root / name).mkdir()
+        source = f"04_分镜/{self.file.name}"
+        self.file.rename(self.root / source)
+        report = media_qc.inspect(self.root, video=source)
+        for data in (report, {k: v for k, v in report.items() if k != "page_version"}):
+            tag, page = self.save(data)
+            self.assertEqual(page, self.root / "02_项目/_eval/media" / tag / "index.html")
+            self.assertFalse((self.root / "_eval").exists())
+            self.assertEqual(media_report.load(self.root, tag), data)
+            self.assertTrue(media_qc.verify(self.root, tag)["ok"])
+            html = page.read_text(encoding="utf-8")
+            self.assertIn(f'src="../../../../{quote(source)}"', html)
+            if "page_version" in data:
+                self.assertIn(f'href="../../../../{quote(source)}"', html)
+            page.write_bytes(media_report._bound_page(data, tag).encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "回看片页"):
+                media_qc.verify(self.root, tag)
+
+    def test_short_existing_root_eval_stays_in_place(self):
+        report = media_qc.inspect(self.root, video=self.file.name)
+        tag, page = self.save(report)
+        before = page.read_bytes()
+        for name in ("02_项目", "03_脚本", "04_分镜", "05_最终成片"):
+            (self.root / name).mkdir()
+        self.assertEqual(self.save(report), (tag, page))
+        self.assertEqual(page.read_bytes(), before)
+        self.assertTrue(media_qc.verify(self.root, tag)["ok"])
+        self.assertFalse((self.root / "02_项目/_eval").exists())
+        (self.root / "02_项目/_eval").mkdir()
+        with self.assertRaises(ValueError):
+            self.save(report)
+        self.assertEqual(page.read_bytes(), before)
+        self.assertFalse((self.root / "02_项目/_eval/media").exists())
 
     def test_audio_outside_video_does_not_offer_an_impossible_seek(self):
         self.signals["findings"] = [

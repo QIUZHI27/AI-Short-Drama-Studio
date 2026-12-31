@@ -36,7 +36,6 @@ else:
 CAMPAIGN = "campaign.json"
 LOCKED = "campaign-plan.json"
 META = "02_项目/commerce/"
-RELEASE = "05_发布/release.json"
 IDENTITY = ("platform", "market", "shop_id", "product_id", "sku_id", "url", "offer_id")
 VARIABLES = {"hook": "钩子", "cover": "封面文案", "cta": "评论区引导"}
 
@@ -106,9 +105,10 @@ def _variant_id(value):
 
 
 def _release(root, expected=None):
-    release = _load(root, RELEASE, optional=expected is not None)
+    release = _load(root, commerce_script.release_file(root), optional=expected is not None)
     if expected is not None and (not release or release.get("release_sha256") != expected):
-        release = _load(root, "05_发布/history/" + _hex(expected, "release_sha256") + ".json")
+        history = "history/" + _hex(expected, "release_sha256") + ".json"
+        release = _load(root, commerce_script.release_file(root, history))
     for key in IDENTITY:
         if key != "offer_id" or release.get(key) != "":
             _text(release.get(key), key)
@@ -283,7 +283,7 @@ def _make_draft(base, dest, cfg, plan, script, shared, mark, reuse):
     if mark["recording_required"]:
         plan = dict(plan, audio_master=None)
         plan.pop("audio_script_sha256", None)
-    state_io.write_json(dest / "studio.json", cfg)
+    state_io.write_json(state_io.project_path(dest, "studio.json"), cfg)
     state_io.write_json(dest / META / "plan.json", plan)
     state_io.write_json(dest / META / "variant.json", mark)
     if reuse:
@@ -317,10 +317,10 @@ def variants(root: Path, apply=False):
     with _lock(root, apply):
         data = _campaign(root)
         base = _root(root / "A")
-        cfg = _load(base, "studio.json")
+        cfg = _load(base, commerce_script.project_file(base, "studio.json"))
         if (cfg.get("form") != "short" or cfg.get("profile") != "commerce"
-                or any(not _ordinary(base / d).is_dir() for d in studio.SHORT_TOP_DIRS)):
-            raise ValueError("A 须为六目录 short + commerce 工程")
+                or not commerce.has_short_layout(base)):
+            raise ValueError("A 须为独立目录的 short + commerce 工程")
         result = commerce.check(base, "release")
         if not result["ok"]:
             return {"ok": False, "state": result["state"], "applied": False,
@@ -492,8 +492,8 @@ def _registered(root, data, locked):
         posts[post_id] = (key, published, release)
         if key not in quality:
             for ledger in ("_tasks.jsonl", "_review_ledger.jsonl"):
-                _ordinary(root / key / ledger)
-            reviews = quality_report.report(root / key)
+                _ordinary(state_io.project_path(project, ledger))
+            reviews = quality_report.report(project)
             quality[key] = {"scope": "current_project", "ok": reviews["ok"],
                             "summary": reviews["summary"], "metrics": reviews["metrics"],
                             "by_symptom": reviews["by_symptom"], "rules_sha256": reviews["rules_sha256"]}

@@ -52,6 +52,14 @@ class TraceTests(unittest.TestCase):
     def report(self, code=0):
         return json.loads(self.cli(trace, "verify", self.root, "--json", code=code))
 
+    def test_missing_short_trace_reports_nested_ledger(self):
+        for folder in ("02_项目", "03_脚本", "04_分镜"):
+            (self.root / folder).mkdir()
+        report = trace.verify(self.root, require_trace=True)
+        self.assertEqual(report["findings"][0]["rule"], "G07")
+        self.assertEqual(report["findings"][0]["file"], "02_项目/_tasks.jsonl")
+        self.assertFalse((self.root / "_tasks.jsonl").exists())
+
     def test_exact_text_and_semantic_json(self):
         self.save()
         first = self.capture()

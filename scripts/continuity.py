@@ -136,7 +136,7 @@ def validate(data):
 
 
 def load(root):
-    path = Path(root) / NAME
+    path = continuity_source.project_file(Path(root), NAME)
     info = path.lstat()
     _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
              and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
@@ -371,7 +371,9 @@ def check(root, *, entity=None, track=None, unit=None, shot=None):
     findings, history, jumps = [], [], []
     count = 0
     selected = None
+    ledger = NAME
     try:
+        ledger = continuity_source.project_file(Path(root), NAME).relative_to(root).as_posix()
         data = load(root)
         count = len(data["shots"])
         findings.extend(continuity_source.check_sources(Path(root), data))
@@ -399,6 +401,9 @@ def check(root, *, entity=None, track=None, unit=None, shot=None):
         msg = str(exc) if isinstance(exc, FormatError) else "无法读取连续性账，或字段格式不安全"
         findings.append(_finding("CT0", msg, "检查 _continuity.json 是否存在，并核对 UTF-8、版本与字段",
                                  line=getattr(exc, "lineno", 0)))
+    for finding in findings:
+        if finding["file"] == NAME:
+            finding["file"] = ledger
     fail = sum(f["level"] == "FAIL" for f in findings)
     result = {"ok": not fail, "findings": findings, "intentional": jumps,
               "summary": {"total": len(findings), "fail": fail, "warn": len(findings) - fail,

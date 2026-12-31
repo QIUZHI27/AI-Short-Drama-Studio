@@ -5,6 +5,11 @@ import shlex
 import sys
 from pathlib import Path
 
+if __package__:
+    from .state_io import project_path
+else:
+    from state_io import project_path
+
 
 def command(root, operation="status", *flags, script="studio"):
     return [sys.executable, str(Path(__file__).resolve().with_name(script + ".py")),
@@ -31,6 +36,9 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
         return path.relative_to(root).as_posix()
 
     if ep["final"]:
+        if short and info.get("delivery_required") and not ep.get("delivery"):
+            return _step("post", "核对整片候选", f"核对整片和逐段审核。通过后将唯一完整版放入 {rel(paths['final'])}/。",
+                         ep["final_dir"], "review")
         if short and not info["publish_files"]:
             return _step("post", "补齐发布包", "已有成片，补封面、文案、标签和评论引导。",
                          rel(paths["publish"]))
@@ -66,17 +74,21 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
     return _step("script", "补本集剧本", "从本集钩子写到收尾，保留场号和 @素材名。", rel(unit["script"]))
 
 
-def _commerce_step(business):
+def _commerce_step(business, paths):
+    publish = paths["publish"].name
     if not business.get("script_ready"):
         return _step("script", "核对商品与脚本证据", "先核实商品和授权，再核对同目录的 plan.json 与镜头绑定。",
                      "02_项目/commerce/product.json", "check")
     if not business.get("artifact_sha256"):
         return _step("video", "核对成片和剪辑单", "脚本证据已核对，继续核对当前成片、生成回执和实审结果。", "04_分镜/成片", "check")
     if not business.get("ok"):
-        return _step("post", "核对带货发布包", "按当前成片核对包装、证据与审核版本。", "05_发布", "check")
+        return _step("post", "核对带货发布包", "按当前成片核对包装、证据与审核版本。", publish, "check")
+    if business.get("delivery_issue"):
+        return _step("post", "核对最终成片", business["delivery_issue"] + "，按核准发布包复核唯一主片。",
+                     paths["final"].name, "review")
     if not business.get("publication_authorized"):
-        return _step("post", "等待发布授权", "内部交付已核对。对外发布仍须单独授权。", "05_发布", "review")
-    return _step("post", "核对已授权版本", "发布前再核对授权与版本，本次未执行外发。", "05_发布", "review")
+        return _step("post", "等待发布授权", "内部交付已核对。对外发布仍须单独授权。", publish, "review")
+    return _step("post", "核对已授权版本", "发布前再核对授权与版本，本次未执行外发。", publish, "review")
 
 
 def prepare(info, units, paths):
@@ -92,7 +104,7 @@ def prepare(info, units, paths):
     for ep, unit in zip(episodes, units, strict=True):
         started = any(ep[key] for key in ("treatment", "script", "acting", "prompts", "plates", "storyboard", "segments"))
         ep["state"] = "final" if ep["final"] else "started" if started else "empty"
-        ep["step"] = (_commerce_step(business) if business else
+        ep["step"] = (_commerce_step(business, paths) if business else
                       episode_step(info, ep, unit, paths, first, needs_assets))
     if episodes:
         priority = {"started": 0, "empty": 1, "final": 2}
@@ -118,7 +130,8 @@ def guide(info, ep):
         reason = "、".join(label for n, label in (
             (bad, f"{bad} 条记录异常"), (pending, f"{pending} 镜待回执"), (prior, f"{prior} 次旧任务待核销")) if n)
         action = _step("video", "核对项目任务台账" if bad else "先查项目回执",
-                       f"{reason}。核对原记录后再决定是否重试。", "_tasks.jsonl", "recover")
+                       f"{reason}。核对原记录后再决定是否重试。",
+                       project_path(root, "_tasks.jsonl").relative_to(root).as_posix(), "recover")
         return dict(action, argv=command(root, "recover", script="task_ledger"))
     if info.get("commerce"):
         stage = "release" if info["commerce"].get("script_ready") else "script"
@@ -208,11 +221,14 @@ def _target(root, tool, name, cmd, finding, defaults):
 
 def repair_plan(root, checks, results, paths, units, require_review, media_reports):
     """每个失败检查一条定位，警告另列。保留原 results 全量诊断，分享视图不回显原文。"""
+    def local(name):
+        return project_path(root, name).relative_to(root).as_posix()
+
     defaults = {
-        "check_refs": paths["assets"], "check_scene_plates": "studio.json",
+        "check_refs": paths["assets"], "check_scene_plates": local("studio.json"),
         "short_plan": units[0]["script"] if units else "脚本.md",
-        "continuity": "_continuity.json", "review_ledger": "_review_ledger.jsonl",
-        "generation_trace": "_tasks.jsonl", "commerce": "02_项目/commerce", "media_qc": "_eval/media",
+        "continuity": local("_continuity.json"), "review_ledger": local("_review_ledger.jsonl"),
+        "generation_trace": local("_tasks.jsonl"), "commerce": "02_项目/commerce", "media_qc": local("_eval") + "/media",
     }
     items, warning_count = [], 0
     for index, ((name, cmd), result) in enumerate(zip(checks, results, strict=True)):

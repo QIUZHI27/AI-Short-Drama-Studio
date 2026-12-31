@@ -35,11 +35,11 @@ from urllib.parse import quote
 if __package__:
     from . import ledger_check
     from . import studio_ui as ui
-    from .state_io import atomic_writer, strict_json
+    from .state_io import atomic_writer, short_master, strict_json
 else:
     import ledger_check
     import studio_ui as ui
-    from state_io import atomic_writer, strict_json
+    from state_io import atomic_writer, short_master, strict_json
 
 LEDGER_NAME = "_ledger.json"
 OUT_NAME = "双轨审核.html"
@@ -146,6 +146,10 @@ def collect(shots: Path):
     whole = sorted([p for p in fin_dir.glob("*")
                     if p.is_file() and p.suffix.lower() in VIDEO_EXTS],
                    key=_sort_key) if fin_dir.is_dir() else []
+    if shots.name == "04_分镜" and (shots.parent / "03_脚本").is_dir():
+        master = short_master(shots.parent)
+        if master:
+            fin_dir, whole = master.parent, [master]
     gaps = []
     ledger = load_ledger(shots, gaps)
     lmap = ledger_shots(ledger, _episode(shots.name), local=(shots / LEDGER_NAME).is_file())
@@ -593,7 +597,14 @@ def main():
             print(f"审核页未能全部生成：{exc}", file=sys.stderr)
             return 2
 
-    info = collect(shots)
+    try:
+        info = collect(shots)
+    except (OSError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ready": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"无法读取审核文件：{exc}", file=sys.stderr)
+        return 2
     title = args.title or (shots.parent.name if shots.name in ("07_分镜", "04_分镜") else shots.name)
     out = Path(args.out) if args.out else shots / "审核" / OUT_NAME
     info["out_dir"] = out.parent

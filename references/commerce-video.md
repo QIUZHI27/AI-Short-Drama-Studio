@@ -24,7 +24,7 @@ python scripts/studio.py status 活动/A --json
 python scripts/studio.py board 活动/A
 ```
 
-已有普通竖屏短片先执行 `python scripts/commerce.py enable 活动/A --dry-run --json`，确认转入带货模式后改为 `--apply`。仅支持 schema 3 的六目录单条工程，先将原 studio.json 备份到 `02_项目/history/`，已有脚本和资料保留。旧布局可继续走原流程，启用前另按工作室迁移说明操作。回退应恢复整份工程备份，并保留当前证据与台账副本。不能单删 profile 规避校验。
+已有普通竖屏短片先执行 `python scripts/commerce.py enable 活动/A --dry-run --json`，确认转入带货模式后改为 `--apply`。仅支持 schema 3 的独立目录单条工程，先将原 studio.json 备份到 `02_项目/history/`，已有脚本和资料保留。旧布局可继续走原流程，启用前另按工作室迁移说明操作。回退应恢复整份工程备份，并保留当前证据与台账副本。不能单删 profile 规避校验。
 
 按[商品与脚本样例](commerce-script.md)填写 `02_项目/commerce/` 的 product.json、plan.json 和按需建立的 offer.json。把原件放在 `01_资产/`，根据实际文件获取摘要，例如 `Get-FileHash -Algorithm SHA256 -LiteralPath '活动/A/01_资产/front.png'`，将十六进制结果转成小写。脚本在 `03_脚本/脚本.md`，画面稿在 `04_分镜/sb.json`，镜号须逐一对应。
 
@@ -89,7 +89,7 @@ python scripts/commerce.py package 活动/A --apply --json
 python scripts/commerce.py check 活动/A --stage release --json
 ```
 
-仅交付 release 检查确认的 `05_发布/release.json`、它指定的成片和核准包装。历史包存放在同目录 history。内部审片页、原始证据、审批记录和密钥目录均不对外发送。需要外发时另核实目标账号、时间、报价、权益和商品页，登记对应发布包的 publish 决定。发布包变更须重新授权。所有登记都基于本地文件和人工身份记录，不验证现实身份，也不代为发布。
+仅交付 release 检查确认的 `06_发布/release.json`、它指定的成片和核准包装。旧工程沿用已有 `05_发布/`。保留清单引用的工程原件，`05_最终成片/` 中的唯一主片须与该原件逐字节一致。历史包存放在同目录 history。内部审片页、原始证据、审批记录和密钥目录均不对外发送。需要外发时另核实目标账号、时间、报价、权益和商品页，登记对应发布包的 publish 决定。发布包变更须重新授权。所有登记都基于本地文件和人工身份记录，不验证现实身份，也不代为发布。
 
 ## 变更与复盘
 
