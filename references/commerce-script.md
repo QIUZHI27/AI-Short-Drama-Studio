@@ -13,11 +13,13 @@
 
 ## 建档与检查
 
-从工作室技能根运行。以下用 A 表示用户指定的作品根目录。新工程先按[单品带货流程](commerce-video.md)用原话执行 `route`。缺路径时只请用户指定技能目录外的新路径或空目录。路径明确后用原话加 `--root` 路由，执行返回的 `prepare`，核对空目录建好后按 `guide` 给出实际投放路径。收到用户回应后由工作室按[作品文件管理](project-files.md)带 `--materials` 重跑 `prepare`，核对文件，补齐必要的 SKU、时长等信息，再按返回的命令建档。以下以 6 秒为例。
+从工作室技能根运行。以下用 A 表示用户指定的作品根目录。新工程先按[单品带货流程](commerce-video.md)用原话执行 `route`。缺路径时只请用户指定技能目录外的新路径或空目录。路径明确后用原话加 `--root` 路由，执行返回的 `prepare`，核对空目录建好后按 `guide` 给出实际投放路径。收到用户回应后，工作室按[作品文件管理](project-files.md)带 `--materials` 重跑 `prepare`。下例适用于 6 秒带货片，用户已回复“已放好”。
 
 ```text
-python scripts/studio.py init A --from-prepared --form short --profile commerce --target 6
+python scripts/studio.py prepare A --form short --profile commerce --target 6 --materials ready --json
 ```
+
+核对文件，补齐必要的 SKU、时长等信息，再完整执行本次返回的 `init` 参数数组建档。
 
 已有带货工程按进度接续。已有独立目录的普通竖屏短片先用 `python scripts/commerce.py enable A --dry-run --json` 预览，确认启用后将 `--dry-run` 换为 `--apply`。工作室根据实际资料整理商品卡、镜头计划、脚本和画面稿，用户无需填写内部表格。空模板无法通过检查，补齐后运行以下两项检查。
 
@@ -30,7 +32,7 @@ python scripts/studio.py check A --json
 
 ## 商品与证据
 
-业务 JSON 放在 `02_项目/commerce/`，均使用 UTF-8、唯一键及整数 `schema_version=1`。直接引用 `01_资产/` 分类子目录中的原件，用相对工程根目录的路径和正斜线。图片在整个资产库中必须有唯一文件主名。同款多视角分开命名。下例用空摘要和未核状态展示填法，替换为真实证据后才可使用。
+业务 JSON 放在 `02_项目/commerce/`，均使用 UTF-8、唯一键及整数 `schema_version=1`。直接引用 `01_资产/` 分类子目录中的原件，用相对工程根目录的路径和正斜线。同一素材只登记一次，多镜复用同一个 `asset_id`。整个资产库内的图片主名须唯一，包括凭证截图、分镜图和品牌图。同款多视角分开命名。下例用空摘要和未核状态展示填法，替换为真实证据后才可使用。
 
 ```json
 {
@@ -55,6 +57,8 @@ python scripts/studio.py check A --json
 - 每个 `claim_id` 写一条已核事实。`kind` 可选 `appearance`、`spec`、`operation`、`performance` 或普通 `fact`。`locator` 指明页、行、实拍帧或图片区域。核对后把 `verified` 设为布尔 `true`。`phrases` 存放这项事实可用的完整表达，包括问句、引导语和备选开场。每条表达都要逐句审核。与事实无关的引导语只放在相关商品条目，勿借此加入未证实的功能。
 
 ## 脚本和画面稿
+
+先核对 `01_资产/脚本资料/` 中的原稿、字幕和 `01_资产/已有分镜/` 中的镜头方案。保留原件，按确认的资料编排工作稿和 `04_分镜/sb.json`。核对 `品牌素材/` 与 `授权凭证/` 时，分别确认使用规范和许可范围。不能仅靠品牌图、分镜示意图或风格样片证明商品性能。
 
 `03_脚本/脚本.md` 中用同一个表管理正式的口播和字幕，表外不另存一份口播稿。下面为无声图文短片，镜头各 3 秒。镜头之间无断档或重叠，单镜至少 1.5 秒，最后一镜结束时刻须等于 `target_seconds`。
 

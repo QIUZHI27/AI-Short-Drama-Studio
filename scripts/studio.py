@@ -31,6 +31,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -43,10 +44,12 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import studio_board, studio_guide, studio_intake
+    from . import project_archive, project_files, studio_board, studio_guide, studio_intake
     from .state_io import (PROJECT_FOLDERS, PROJECT_RECORDS, SHORT_DIRS, atomic_writer, file_revision, project_path,
                            short_dir, short_master, single_location, source_files, strict_json, write_json)
 else:
+    import project_archive
+    import project_files
     import studio_board
     import studio_guide
     import studio_intake
@@ -61,7 +64,6 @@ SB_EXTS = {".json"}
 NON_STORYBOARD_JSON = {"studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json",
                        "_continuity.json"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
-AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 EP_RE = re.compile(r"^第(\d+)集$")
 CONFIG_DEFAULTS = {
     "schema": 3,
@@ -399,15 +401,34 @@ def save_config(root: Path, cfg: dict):
     return f
 
 
+def _substantive(text):
+    """位置、镜号、纯标点和占位词都不能独自证明已写稿。"""
+    if not isinstance(text, str):
+        return False
+    body = text.strip(" \t\r\n[]【】()（）*_-.…，。:：")
+    return (any(c.isalpha() for c in body)
+            and not re.fullmatch(r"待填(?:写)?|待补(?:充)?|待定|待设计|占位(?:符)?|TODO|FIXME|TBD|XXX", body, re.I))
+
+
 def script_ready(p: Path):
-    if not p.is_file():
+    if not p.is_file() or p.is_symlink():
         return False
+    if __package__:
+        from .validate_storyboard import read_text_any
+    else:
+        from validate_storyboard import read_text_any
     try:
-        text = p.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+        text = read_text_any(p)
+    except (OSError, ValueError):
         return False
-    body = [ln for ln in text.splitlines() if ln.strip()]
-    return len(body) >= 3 and "（本集剧本：" not in text
+    # 带货脚本的空模板有十余行标题与表头，按行数会误报已写完。
+    for line in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
+        line = line.strip()
+        if line.startswith(("#", "（本集剧本：", "（本文件=短端口播稿")) or "|" in line:
+            continue
+        if _substantive(line):
+            return True
+    return "|" in text and _has_storyboard_table(p, script_text=text)
 
 
 def list_files(d: Path, exts=("",)):
@@ -425,6 +446,23 @@ def storyboard_jsons(shots: Path):
     """分镜 JSON：v3 在 05_shots/第N集/，v2 在 第N集/分镜/。传目录即可。"""
     return sorted(p for p in shots.glob("*.json")
                   if p.name not in NON_STORYBOARD_JSON and p.is_file())
+
+
+def _board_ready(path):
+    """只用于进度。保留空白或损坏的文件给 check 定位原件。"""
+    if path.suffix.lower() != ".json":
+        return True  # Markdown 已由 _has_storyboard_table 筛选。
+    if __package__:
+        from .validate_storyboard import load
+    else:
+        from validate_storyboard import load
+    try:
+        data = load(path)
+    except (OSError, ValueError, RecursionError):
+        return False
+    shots = data.get("shots") if isinstance(data, dict) else None
+    return isinstance(shots, list) and any(
+        isinstance(shot, dict) and _substantive(shot.get("prompt_text")) for shot in shots)
 
 
 def prompt_sources(root, cfg, unit):
@@ -454,33 +492,42 @@ def _has_prompt_table(path):
     return bool(extract_from_table(text))
 
 
-def _has_storyboard_table(path: Path):
-    """按口播检查的分镜范围识别数据行，排除示例、空表和普通说明。"""
+def _has_storyboard_table(path: Path, *, script_text=None):
+    """仅识别分镜范围内的数据行。口播正文可算已写脚本，不能替代画面。"""
     if __package__:
         from . import short_plan
-        from .lint_prompt import VISUAL_COLUMNS, placeholder
+        from .lint_prompt import VISUAL_COLUMNS
     else:
         import short_plan
-        from lint_prompt import VISUAL_COLUMNS, placeholder
+        from lint_prompt import VISUAL_COLUMNS
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = path.read_text(encoding="utf-8-sig") if script_text is None else script_text
     except (OSError, UnicodeError):
         return False
     shot_ids = {"镜号", "镜头号", "分镜号", "shot"}
     scoped = any(short_plan.BOARD_RE.search(h) and not short_plan.EXAMPLE_RE.search(h)
                  for h in short_plan.HEAD_RE.findall(text))
-    for _, headers, cells in short_plan.storyboard_rows(text):
+    table_rows = set()
+    for number, headers, cells in short_plan.storyboard_rows(text):
+        table_rows.add(number)
+        if script_text is not None and any(h in {"口播", "台词", "旁白", "对白"} and _substantive(c)
+                                           for h, c in zip(headers, cells)):
+            return True
         visual = VISUAL_COLUMNS.intersection(headers)
         if not (visual or scoped or shot_ids.intersection(headers)):
             continue
-        content = visual or set(headers) - shot_ids
-        if any(h in content and not placeholder(c) for h, c in zip(headers, cells)):
+        content = visual or {h for h in headers if h not in shot_ids
+                             and not short_plan.TIME_HEADER_RE.fullmatch(h)
+                             and not short_plan.DURATION_HEADER_RE.fullmatch(h)}
+        if any(h in content and _substantive(c) for h, c in zip(headers, cells)):
             return True
     # 无表头的旧稿以时间区间开头，可能只有一行。
-    for _, line in short_plan.storyboard_lines(text):
+    for number, line in short_plan.storyboard_lines(text):
+        if number in table_rows:
+            continue
         cells = short_plan.table_cells(line)
         if (cells and short_plan.SHOT_LINE_RE.fullmatch(cells[0])
-                and any(not placeholder(cell) for cell in cells[1:])):
+                and any(_substantive(cell) for cell in cells[1:])):
             return True
     return False
 
@@ -744,6 +791,62 @@ def detect_form_by_dirs(root: Path):
     return None
 
 
+def _source_materials(root, paths, form):
+    """仅统计投放原件。按文件名或所属文件夹的明确集号关联，不读取、搬动原稿。"""
+    if paths["project"].name != PROJECT_FOLDERS[form]:
+        return {}
+    inbox = paths["inbox"]
+    if inbox.is_symlink() or getattr(inbox, "is_junction", lambda: False)():
+        return {}
+    groups = {"script": "脚本资料" if form == "short" else "已有剧本", "board": "已有分镜"}
+    if form == "drama":
+        groups["novel"] = "原著"
+    result = {}
+    for key, name in groups.items():
+        folder = inbox / name
+        episodes = set()
+        count = 0
+        for path in list_files(folder):
+            if (not studio_intake.material_file(path, path.stat())
+                    or name in studio_intake.WRONG_FOLDER.get(studio_intake.media_type(path), ())):
+                continue
+            count += 1
+            numbered = (form == "drama" and key != "novel"
+                        and re.search(r"第(\d+)集", path.relative_to(folder).as_posix()))
+            episodes.add(int(numbered[1]) if numbered else None)
+        if count:
+            result[key] = (folder.relative_to(root).as_posix(), count, episodes)
+    return result
+
+
+def _creative_media(paths, form, shop):
+    """投放原件只统计可用画面和声音。单独放在资产根的旧版素材仍可识别。"""
+    assets = paths["assets"]
+    support = set()
+    if shop:
+        support = studio_intake.SUPPORT_FOLDERS
+    elif form == "short":
+        support = {"脚本资料", "已有分镜", "音频", "授权凭证", "参考"}
+    media = studio_intake.MEDIA
+    visuals, audio = [], []
+    for path in list_files(assets, media["图片"] | media["音频"] | media["视频"]):
+        category = path.relative_to(assets).parts[0] if path.parent != assets else ""
+        kind = studio_intake.media_type(path)
+        if category and (category in studio_intake.WRONG_FOLDER.get(kind, ())
+                         or not studio_intake.material_file(path, path.stat())):
+            continue
+        if kind == "音频":
+            audio.append(path)
+        elif category not in support:
+            visuals.append(path)
+    inbox = paths["inbox"]
+    if (form == "drama" and not inbox.is_symlink()
+            and not getattr(inbox, "is_junction", lambda: False)()):
+        visuals.extend(p for p in list_files(inbox / "实拍视频", media["视频"])
+                       if studio_intake.material_file(p, p.stat()))
+    return visuals, audio
+
+
 def collect(root: Path):
     cfg = load_config(root)
     form = cfg.get("form") or "drama"
@@ -760,6 +863,7 @@ def collect(root: Path):
 
     per, artifacts = [], []
     legacy = detect_layout(root, cfg) == "v2"
+    sources = {} if legacy else _source_materials(root, paths, form)
     paths.setdefault("publish", root / ("10_发布" if (root / "10_发布").is_dir() else "发布"))
     for u in us:
         sbd = u["sbd"]
@@ -769,6 +873,12 @@ def collect(root: Path):
         if not finals and form == "drama" and legacy:
             finals = final_videos(u["dir"])
         artifacts.append((segs, finals))
+        boards, unfinished = [], []
+        candidates = storyboard_jsons(sbd) if form == "drama" else short_storyboard_root(root, cfg)
+        for path in candidates:
+            (boards if _board_ready(path) else unfinished).append(str(path.relative_to(root)))
+        originals = {k: folder for k, (folder, _, numbers) in sources.items()
+                     if None in numbers or u["num"] in numbers}
         per.append({
             "label": u["label"],
             "num": u["num"],
@@ -777,10 +887,11 @@ def collect(root: Path):
             # 存相对路径字符串而非 Path：--json 走 json.dumps，Path 不可序列化
             "acting": [str(p.relative_to(root)) for p in sorted(u["performance"].glob("acting*.md"))
                        if doc_ready(p)] if u["performance"].is_dir() else [],
-            "prompts": [str(p.relative_to(root)) for p, _ in prompt_sources(root, cfg, u)
-                        if doc_ready(p, min_lines=1)],
-            "storyboard": [str(p.relative_to(root)) for p in (
-                storyboard_jsons(sbd) if form == "drama" else short_storyboard_root(root, cfg))],
+            "prompts": [str(p.relative_to(root)) for p, mode in prompt_sources(root, cfg, u)
+                        if doc_ready(p, min_lines=1) and (mode != "--table" or _has_storyboard_table(p))],
+            "storyboard": boards,
+            "unfinished_boards": unfinished,
+            "originals": originals,
             "plates": [str(p.relative_to(root)) for p in list_files(sbd, IMAGE_EXTS)],
             "segments": len(segs),
             "segment_dir": segs[0].parent.relative_to(root).as_posix() if segs else "",
@@ -790,12 +901,8 @@ def collect(root: Path):
         })
 
     asset_dir = paths["assets"]
-    media = list_files(asset_dir, IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS | {".m4v", ".mkv", ".bmp", ".gif"})
-    audio_files = [p for p in media if p.suffix.lower() in AUDIO_EXTS]
-    # 价格、授权和规格截图可作凭证，不能代替商品画面。旧工程的平铺原图继续识别。
-    support = studio_intake.SUPPORT_FOLDERS if cfg.get("profile") == "commerce" else {"脚本资料", "音频"}
-    asset_files = [p for p in media if p.suffix.lower() not in AUDIO_EXTS
-                   and p.relative_to(asset_dir).parts[0] not in support]
+    shop = (cfg.get("profile") or pending) == "commerce"
+    asset_files, audio_files = _creative_media(paths, form, shop)
     plate_dir = paths["plates"]
     plate_files = list_files(plate_dir)
     pub = publish_files(root, cfg)
@@ -857,7 +964,7 @@ def collect(root: Path):
         stages.append(stage("assets", 1, 1,
                             f"素材 {len(asset_files)} 件{extra}{audio}", names))
     else:
-        need = "商品原图或实拍视频" if cfg.get("profile") == "commerce" else "画面素材"
+        need = "商品原图或实拍视频" if shop else "画面素材"
         stages.append(stage("assets", 0, 1, f"{asset_dir.name}/ 尚缺{need}{audio}", names))
 
     # ---- 07 表演层（可选段）----
@@ -958,6 +1065,9 @@ def collect(root: Path):
         next_stage = stages[4]
     warnings.extend(impact_warnings(root, us, per, artifacts, shared_docs, asset_files + audio_files + plate_files))
 
+    for key, (folder, count, _) in sources.items():
+        index = {"script": 4, "board": 7, "novel": 0}[key]
+        stages[index]["detail"] += f" · 已收 {folder}/ {count} 件"
     info = {
         "project": str(root),
         "form": form,
@@ -981,7 +1091,17 @@ def collect(root: Path):
         info["awaiting_materials"] = True
         if pending == "commerce":
             info["profile"] = "commerce"
-    return studio_guide.prepare(info, us, paths)
+    studio_guide.prepare(info, us, paths)
+    if cfg.get("intake_scope") == "provided":
+        info["guide"]["reason"] = "本次只用用户已给内容，目录中其他文件须先核对授权和使用范围。" + info["guide"]["reason"]
+    if batch := project_archive.active(root):
+        step = {"kind": "archived", "stage": "post", "title": "项目已原位封存",
+                "target": paths["shots"].relative_to(root).as_posix(), "reason": "可继续审片。恢复制作前请核验清单，预览恢复操作。",
+                "argv": studio_guide.command(root, "archive", "--restore", batch)}
+        info.update(archive_id=batch, guide=step, next=None)
+        for ep in per:
+            ep["step"] = step
+    return info
 
 
 def pick_next(stage_list):
@@ -1123,7 +1243,8 @@ def impact_warnings(root, units, episodes, artifacts, shared_docs, assets):
     for unit, ep, (segs, finals) in zip(units, episodes, artifacts, strict=True):
         concept = common + (_times([unit["story"] / "treatment.md"]) if ep["treatment"] else [])
         script = _times([unit["script"]]) if ep["script"] else []
-        boards = _times(root / p for p in ep["storyboard"] + ep["plates"] if root / p != unit["script"])
+        boards = _times(root / p for p in ep["storyboard"] + ep["unfinished_boards"] + ep["plates"]
+                        if root / p != unit["script"])
         prompts = _times(root / p for p in ep["prompts"])
         segment = _times(segs)
         final = _times(finals)
@@ -1714,6 +1835,8 @@ def intake_plan(root, form, profile, episodes, *, create=False):
         episodes = studio_intake.episode_count(root, layout, episodes)
         if not 1 <= episodes <= 1000:
             raise ValueError("请核对集数，单次准备支持 1 至 1000 集")
+    else:
+        episodes = 1
     directories = [*project_directories(form, episodes),
                    *studio_intake.extra_directories(kind, layout, episodes)]
     guide, missing = studio_intake.inspect(root, kind, layout, directories)
@@ -1729,6 +1852,46 @@ def intake_plan(root, form, profile, episodes, *, create=False):
             "episodes": episodes, "directories": directories, "created": created, "guide": guide}
 
 
+def check_intake(plan, scope, target):
+    """只确认当次看到的路径、版本和用途。重复内容由 files 共用的 SHA-256 盘点识别。"""
+    root = Path(plan["root"])
+    form = plan["form"]
+    layout = LAYOUT_SHORT if form == "short" else LAYOUT_V3
+    audit = project_files.inspect(root, form, layout)
+    plan["audit"] = {key: audit[key] for key in ("duplicates", "conflicts", "misplaced", "review")}
+    issues = list(audit["conflicts"])
+    issues.extend("内容相同，请只保留一处投放：" + "、".join(group["paths"])
+                  for group in audit["duplicates"])
+    issues.extend(f"{item['path']}：{item['reason']}" + (f" → {item['target']}" if item["target"] else "")
+                  for item in audit["misplaced"])
+    files = [rel for item in plan["guide"] for rel in item["files"]]
+    if scope == "none" and files:
+        issues.append("投放区已有文件。如需使用请回复“已放好”，如只用对话内容请回复“只用已给内容”。")
+    plan["issues"] = issues
+    if scope:
+        versions = [(name, file_revision(root / name)) for name in files]
+        data = [str(root), root.stat().st_ino, form, plan["profile"], plan["episodes"],
+                target if form == "short" else None, scope, versions]
+        plan["intake_id"] = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def intake_receipt(plan, scope):
+    total = sum(row["count"] for row in plan["guide"])
+    intent = {"none": "暂无素材", "provided": "只用已给内容，目录中原件不自动采用",
+              "ready": "已放好，按约定用途核对原件"}[scope]
+    summary = f"收件 {total} 份。{intent}。"
+    lines = ["", "## 建档收件清单", "", summary,
+             "收件不代表已授权、已定稿或已审片。待核对使用范围、授权与版本。原稿原位保留，工作稿只记录改编结果或引用。"]
+    for row in plan["guide"]:
+        if row["count"]:
+            lines += ["", f"### {row['relative']}（{row['count']} 份）", ""]
+            # Markdown 缩进代码块避免文件名中的链接和 HTML 被解释。
+            lines.extend("    " + json.dumps(rel, ensure_ascii=False)[1:-1] for rel in row["files"])
+    for item in plan["audit"]["review"]:
+        lines.append("\n待核对用途：" + item["reason"])
+    return summary, "\n".join(lines) + "\n"
+
+
 def cmd_prepare(args):
     root = Path(os.path.abspath(args.root))
     if not str(args.root).strip() or (args.form == "short" and args.episodes is not None) or (
@@ -1740,8 +1903,12 @@ def cmd_prepare(args):
     report = intake_plan(root, args.form, args.profile, args.episodes, create=not args.materials)
     kind = args.profile or args.form
     report["target_seconds"] = args.target
+    check_intake(report, args.materials, args.target)
     report["next_step"] = "await_materials"
-    if not args.materials:
+    if report["issues"]:
+        report["next_step"] = "resolve_materials"
+        message = "请先核对以下问题，已保留原件。处理后重新回复“已放好”。"
+    elif not args.materials:
         message = "只放手头已有的资料，每份放一次。放好后回复“已放好”，也可回复“暂无素材”或“只用已给内容”。"
     elif args.materials == "ready" and not any(row["count"] for row in report["guide"]):
         message = "投放区还没有可用文件，请核对路径或说明暂无素材。"
@@ -1754,7 +1921,8 @@ def cmd_prepare(args):
     else:
         report["next_step"] = "verify_materials"
         message = "核对实际资料与本次使用范围后再建档。"
-        argv = studio_guide.command(root, "init", "--from-prepared", "--form", args.form)
+        argv = studio_guide.command(root, "init", "--from-prepared", "--form", args.form,
+                                    "--materials", args.materials, "--intake-id", report["intake_id"])
         if args.form == "short":
             argv += ["--target", str(args.target)]
         else:
@@ -1772,12 +1940,19 @@ def cmd_prepare(args):
         print(root)
         for item in report["guide"]:
             print(f"- {item['label']} → {item['path']}（已有 {item['count']} 个文件）")
+            for rel in item["files"]:
+                print(f"  · {rel}")
         print(message)
+        for issue in report["issues"]:
+            print(f"- {issue}")
+        if "init" in report:
+            print(studio_guide.display(report["init"]))
     return 0
 
 
 def create_skeleton(root, form, episodes, *, profile=None, controls=None):
     """先检查全部写入位置，再补缺。已有原稿和项目控制文件只用一份。"""
+    project_archive.require_open(root)
     names = LAYOUT_SHORT if form == "short" else LAYOUT_V3
     other = "drama" if form == "short" else "short"
     if (root / PROJECT_FOLDERS[other]).exists() and not (root / names["project"]).is_dir():
@@ -1794,18 +1969,16 @@ def create_skeleton(root, form, episodes, *, profile=None, controls=None):
         if not profile:
             templates[script] = (
                 "# 短视频脚本\n\n"
-                "（本文件=短端口播稿+分镜表。目标时长写进 studio.json 的 target_seconds；"
-                f"出场人物/场景用 @ 引用名，素材放 {names['assets']}/。）\n")
+                "（本文件=短端口播稿与分镜工作稿。原稿留在 01_资产/脚本资料/，已有分镜留在 01_资产/已有分镜/。"
+                "出场人物和场景按素材名引用，参考图按用途放入 01_资产/角色、场景或道具，原始录音放入 01_资产/音频/。）\n")
     else:
         for ep in range(1, episodes + 1):
             folder = f"第{ep}集"
             templates[root / names["script"] / folder / SCRIPT_NAMES["drama"]] = (
                 f"# {folder} 剧本\n\n（本集剧本：按剧情节点切分，每集有独立的钩子与收尾。"
-                "出场角色/场景用 @ 引用名。）\n")
+                "已有原稿留在 01_原始素材投放区/已有剧本/，核对本集版本后整理工作稿。出场角色和场景按素材名引用。）\n")
             templates[root / names["shots"] / folder / "尾帧.md"] = (
                 f"# {folder} 尾帧描述\n\n（本集成片末帧画面一句话描述，供下一集首镜衔接引用。）\n")
-    for name in CLOUD_KEY_FILES:
-        templates[root / names["keys"] / name] = ""
     for path in dirs + list(templates):
         if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
             raise ValueError(f"建档位置不能是链接：{path}")
@@ -1985,6 +2158,7 @@ def route_request(request, root=None):
         existing = project_form(root) if root else None
         previous = load_config(root).get("profile") if existing else None
         pending = pending_intake(root, existing) if existing else None
+        archived = project_archive.active(root) if existing in ("short", "drama") else None
     except (OSError, ValueError) as exc:
         return ask(str(exc))
     text = re.sub(r"\s+", "", request.lower())
@@ -2005,6 +2179,11 @@ def route_request(request, root=None):
         return {"action": "skip", "reason": "工具维护或咨询"}
     text = re.sub(r"(?:不要|不用|不做|不必|别|无需|不是|不)(?:做|走|用|再|要)?(?:视频复刻|复刻|换人|短剧|短视频|多集|重做下游|出片|生成)", "", text)
     inspect = _inspection(text)
+    wants_archive = re.search(r"归档|封存|解封", text) and not re.search(r"(?:别|不要|不必|无需|不)(?:再)?(?:归档|封存|解封)", text)
+    if wants_archive and (not existing or pending):
+        return ask("请指定已建档作品的根文件夹。文件归档还需待处理文件的相对路径。")
+    if archived and re.search(r"审片|审看|看(?:片段|整片|成品)|双轨审核", text) and not inspect:
+        inspect = "status"
     if inspect and not existing and (root or re.search(r"作品|镜头|剧集|短剧|短视频|分镜|出片|复刻|审片|回执", text)):
         return ask("请指定已有作品目录，用来查看进度或检查，不会新建作品。")
     seconds = _seconds(text)
@@ -2071,6 +2250,15 @@ def route_request(request, root=None):
         result["status"] = studio_guide.command(root, "status", "--json")
         if inspect:
             return _inspection_plan(result, root, inspect, text)
+        if archived or (existing != "replica" and wants_archive):
+            flags = ("--restore", archived) if archived else ("--project",)
+            if re.search(r"文件|素材|草稿|片段|清单|记录|列表|查看归档|恢复归档", text):
+                flags = ("--list",)
+            preview = studio_guide.command(root, "archive", *flags, "--json")
+            result.update(mode="single", stage="archive", next_step="preview_archive",
+                          read_only=True, command=preview, archive=preview,
+                          reason="仅预览。文件须逐项指定，办理封存或恢复前核对范围。")
+            return result
     if result.get("profile") == "commerce" and re.search(r"复盘|对比.{0,25}(?:成交|点击|转化)", text):
         result.update(stage="report", mode="single", entry="commerce.py report", required=["活动目录", "聚合 CSV"])
         return result
@@ -2198,14 +2386,26 @@ def cmd_init(args):
     already = cfg_file.is_file()
     cfg = load_config(root) if existing else {}
     pending = pending_intake(root, existing) if existing and not already else None
-    if getattr(args, "from_prepared", False) and not pending:
+    scope = getattr(args, "materials", None)
+    token = getattr(args, "intake_id", None)
+    if (getattr(args, "from_prepared", False) or scope or token) and not pending:
         raise ValueError("指定位置不再是待投放工程，请核对原作品目录和建档状态。")
-    brief = BRIEF_TEMPLATE
+    goal = f"目标时长：{args.target:g} 秒" if form == "short" else f"总集数：{args.episodes} 集"
+    brief = BRIEF_TEMPLATE.replace("目标时长：", goal).replace("内容类型：", "内容类型：" + studio_intake.NAMES[profile or form])
+    receipt = ""
     if pending:
         if pending != (profile or form):
             raise ValueError("请沿用准备目录时的作品形态和带货模式，禁止混建")
         plan = intake_plan(root, form, profile, args.episodes)
+        check_intake(plan, scope, args.target)
+        if plan["issues"]:
+            raise ValueError("请先核对投放资料：" + "；".join(plan["issues"]))
+        if not scope or not token or token != plan["intake_id"] or (
+                scope == "ready" and not any(row["count"] for row in plan["guide"])):
+            raise ValueError("投放内容或参数变化，或未确认收件。请重新运行 prepare --materials 核对后使用返回的建档命令。")
+        receipt, details = intake_receipt(plan, scope)
         brief += studio_intake.brief_guide(plan["guide"])
+        brief += details
     if profile and existing and (not (already or pending) or cfg.get("profile") != profile):
         print("不覆盖旧工程，已有短片请先用 commerce.py enable 预览", file=sys.stderr)
         return 2
@@ -2220,9 +2420,12 @@ def cmd_init(args):
                        for p in [cfg_file, *(root / d for d in SHORT_TOP_DIRS), root / "02_项目/commerce"]):
         print("不能在链接目录内初始化带货工程", file=sys.stderr)
         return 2
+    status = STATUS_TEMPLATE.format(title=cfg.get("title") or args.title or root.name)
+    if receipt:
+        status = status.replace("已确认文件：无", f"收件状态：{receipt}详见 brief.md。\n已确认文件：待核定用途与授权")
     controls = {
         "brief.md": brief,
-        "project-status.md": STATUS_TEMPLATE.format(title=cfg.get("title") or args.title or root.name),
+        "project-status.md": status,
         "routing.md": ROUTING_TEMPLATE,
     }
     create_skeleton(root, form, args.episodes, profile=profile, controls=controls)
@@ -2236,6 +2439,8 @@ def cmd_init(args):
             cfg["target_seconds"] = args.target
         if profile:
             cfg["profile"] = profile
+        if pending:
+            cfg["intake_scope"] = scope
         save_config(root, cfg)
 
     if profile:
@@ -2287,11 +2492,55 @@ def usage_error(args, message):
     return 2
 
 
+def managed_project(args):
+    root = Path(os.path.abspath(args.root))
+    for path in (*reversed(root.parents), root):
+        studio_intake.check_path(path)
+    form = project_form(root)
+    if form not in ("short", "drama") or pending_intake(root, form):
+        raise ValueError("请指定已正式建档的短视频、短剧或带货作品目录")
+    names = resolve_layout(root, load_config(root))
+    config = project_path(root, STUDIO_NAME)
+    project_files._ordinary(root, config)
+    if (not config.is_file() or names["project"] != PROJECT_FOLDERS[form]
+            or not (root / names["project"]).is_dir() or not (root / names["shots"]).is_dir()):
+        raise ValueError("请指定使用中文独立目录且配置完整的作品")
+    return root, names
+
+
+def cmd_keys(args):
+    root, names = managed_project(args)
+    project_archive.require_open(root)
+    folder = root / names["keys"]
+    files = [folder / name for name in CLOUD_KEY_FILES]
+    for path in files:
+        project_files._ordinary(root, path)
+        if os.path.lexists(path) and not path.is_file():
+            raise ValueError(f"占位文件路径冲突：{path}")
+    folder.mkdir(exist_ok=True)
+    made = 0
+    for path in files:
+        if not path.exists():
+            path.touch(exist_ok=False)
+            made += 1
+    print(f"{folder} 新建 {made} 个空占位文件，已有文件不读取、不覆盖。")
+    return 0
+
+
+def cmd_archive(args):
+    root, names = managed_project(args)
+
+    def check_tasks():
+        cost = cost_summary(root) or {}
+        if any(cost.get(k) for k in ("bad_lines", "pending", "unsettled_superseded")):
+            raise ValueError("项目存在异常或待核销任务，请先核对回执后归档")
+
+    report = project_archive.run(root, names, args, check_tasks)
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else project_archive.describe(report))
+    return 0
+
+
 def cmd_files(args):
-    if __package__:
-        from . import project_files
-    else:
-        import project_files
     entry = Path(args.root)
     if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
         return usage_error(args, "请直接指定作品目录，不经链接整理")
@@ -2301,6 +2550,8 @@ def cmd_files(args):
         return usage_error(args, "请指定已有的短剧或短视频作品目录")
     if args.apply and pending_intake(root, form):
         return usage_error(args, "正在等待素材投放，请先按清单核对，正式建档后再整理。")
+    if args.apply:
+        project_archive.require_open(root)
     cfg = load_config(root)
     names = resolve_layout(root, cfg)
     if (detect_layout(root, cfg) != "v3"
@@ -2352,10 +2603,11 @@ def cmd_status(args):
                    ("、".join(str(e["num"]) for e in info["episodes_detail"]) or "无"))
             return usage_error(args, msg)
         info["focus_episode"] = episode
-        info["guide"] = studio_guide.guide(info, ep)
+        if not info.get("archive_id"):
+            info["guide"] = studio_guide.guide(info, ep)
     if args.json:
         if getattr(args, "brief", False):
-            info = {k: info[k] for k in ("project", "form", "title", "profile", "focus_episode", "guide")
+            info = {k: info[k] for k in ("project", "form", "title", "profile", "focus_episode", "archive_id", "guide")
                     if k in info}
         print(json.dumps(info, ensure_ascii=False, indent=2))
     elif getattr(args, "brief", False) or episode is not None:
@@ -2423,9 +2675,11 @@ def selftest():
             assert (root / d).is_dir(), d
         # 显式断言：短剧形态也必须有 10_发布（2026-12-06 修：此前只在 short 分支建）
         assert (root / "10_发布").is_dir(), "短剧形态缺 10_发布/"
-        # 11_云端AI key：短剧形态也要建，四个空 Key 文件齐（2026-12-06）
+        # 占位文件按需创建，建档时只留空目录。
         key_dir = root / CLOUD_KEY_DIR
         assert key_dir.is_dir(), "短剧形态缺 11_云端AI key/"
+        assert not list(key_dir.iterdir())
+        assert cmd_keys(args) == 0
         for kname in CLOUD_KEY_FILES:
             kf = key_dir / kname
             assert kf.is_file(), f"缺 Key 文件 {kname}"
@@ -2641,11 +2895,11 @@ def selftest():
         short_names = {p.name for p in root.iterdir() if p.is_dir()}
         overlap = short_names & set(DRAMA_TOP_DIRS)
         assert not overlap, f"两形态目录重名：{overlap}"
-        # 07_云端AI key + 四个空 Key（短视频用 7 号位，不是短剧的 11 号）
+        # 短视频同样只保留空目录。
         key_dir = root / LAYOUT_SHORT["keys"]
         assert key_dir.is_dir(), "短视频形态缺 07_云端AI key/"
         n_keys = len(list(key_dir.glob("api_key_*.txt")))
-        assert n_keys == 4, f"应有 4 个 Key 文件，实际 {n_keys}"
+        assert n_keys == 0, f"不应自动创建 Key 文件，实际 {n_keys}"
         # 无 studio.json 时仅凭目录名也要判出 short（完全隔离的核心指标）
         assert detect_form_by_dirs(root) == "short", detect_form_by_dirs(root)
 
@@ -3026,6 +3280,8 @@ def main():
     p_init = sub.add_parser("init", help="初始化工作室项目")
     p_init.add_argument("root")
     p_init.add_argument("--from-prepared", action="store_true", help="仅接续核对过的投放目录，路径失效时禁止另建")
+    p_init.add_argument("--materials", choices=("ready", "none", "provided"), help="沿用 prepare 的收件范围")
+    p_init.add_argument("--intake-id", help="prepare 核对后的本次投放版本")
     p_init.add_argument("--title", default="")
     p_init.add_argument("--episodes", type=int, default=1)
     p_init.add_argument("--aspect", default="9:16")
@@ -3043,6 +3299,21 @@ def main():
     files.add_argument("root")
     files.add_argument("--json", action="store_true")
     files.add_argument("--apply", action="store_true", help="执行可安全归类项，保留重复件与移动记录")
+
+    keys = sub.add_parser("keys", help="仅按需补齐云端服务的四个空占位文件")
+    keys.add_argument("root")
+
+    archive = sub.add_parser("archive", help="整项目原位封存或隔离废弃文件。默认只预览")
+    archive.add_argument("root")
+    operation = archive.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--project", action="store_true", help="封存项目，保留原目录及审核链接")
+    operation.add_argument("--file", action="append", help="项目内废弃文件的相对路径，可重复指定")
+    operation.add_argument("--list", action="store_true", help="查看归档批次")
+    operation.add_argument("--verify", metavar="ID", help="核验批次文件和摘要")
+    operation.add_argument("--restore", metavar="ID", help="恢复本批次，拒绝覆盖同名文件")
+    archive.add_argument("--reason", default="", help="简短归档原因，请勿填写凭证")
+    archive.add_argument("--apply", action="store_true", help="核对范围后执行本次归档或恢复")
+    archive.add_argument("--json", action="store_true")
 
     p_status = sub.add_parser("status", help="查看制作进度与当前阶段")
     p_status.add_argument("root")
@@ -3082,7 +3353,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False, indent=2))
         sys.exit(0 if result["action"] in ("route", "skip") else 2)
     handlers = {"prepare": cmd_prepare, "init": cmd_init, "status": cmd_status, "check": cmd_check,
-                "board": cmd_board, "files": cmd_files}
+                "board": cmd_board, "files": cmd_files, "keys": cmd_keys, "archive": cmd_archive}
     if args.cmd in handlers:
         try:
             sys.exit(handlers[args.cmd](args))

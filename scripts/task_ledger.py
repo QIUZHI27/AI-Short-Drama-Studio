@@ -477,6 +477,13 @@ def _write_event(args, kind, build):
             if event != {k: v for k, v in original.items() if k != "ts"}:
                 raise _Rejected(3, "请求号已登记且内容不同，请核对原始记录")
             return original, current, True
+        if kind == "submit":
+            if __package__:
+                from . import project_archive
+            else:
+                import project_archive
+            if project_archive.active(root):
+                raise _Rejected(2, "项目已原位封存，可继续审片。请恢复项目后再提交新任务")
         event["ts"] = now()
         _append(root, ledger, event)
         return event, current, False

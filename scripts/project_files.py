@@ -10,11 +10,12 @@ from pathlib import Path
 from urllib.parse import unquote
 
 if __package__:
-    from . import state_io
+    from . import state_io, studio_intake
     from .archive_history import sha256_file
     from .check_refs import ASSET_EXTS
 else:
     import state_io
+    import studio_intake
     from archive_history import sha256_file
     from check_refs import ASSET_EXTS
 
@@ -34,7 +35,7 @@ def _link(p):
     return p.is_symlink() or getattr(p, "is_junction", lambda: False)()
 
 
-def _walk(root, conflicts):
+def _walk(root, conflicts, *, include_discarded=False):
     """先剪枝再取文件属性。跳过历史、密钥及特殊文件，不进入其他作品。"""
     def fail(exc):
         raise exc
@@ -50,7 +51,8 @@ def _walk(root, conflicts):
             continue
         keep = []
         for name in sorted(dirs):
-            if name.casefold() in SKIP or name.casefold().endswith("云端ai key"):
+            if ((name.casefold() in SKIP and not (include_discarded and name == "废弃"))
+                    or name.casefold().endswith("云端ai key")):
                 continue
             d = folder / name
             if _link(d):
@@ -113,6 +115,75 @@ def _suggest(rel, form, names):
     return None
 
 
+def _material_review(root, rel, kind, names, categories):
+    """返回 (原因、建议位置、是否明确错投)。不向自动移动计划添加素材。"""
+    top = rel.parts[0]
+    media = studio_intake.media_type(rel)
+    if top in (names["assets"], names["inbox"]):
+        source = Path(*rel.parts[:2])
+        known = len(rel.parts) > 2 and source in categories
+        actual = studio_intake.media_header(root / rel) if known and (media or rel.suffix.lower() in TEXT) else None
+        if actual and actual != media and not (actual == "音视频" and media in ("音频", "视频")):
+            target, note = studio_intake.recommend(rel, kind, names, actual)
+            if source.name not in studio_intake.WRONG_FOLDER.get(actual, ()) and actual != "音视频":
+                target, note = rel, ""
+            return f"文件头显示为{actual}，与扩展名不符，请先核实原件和格式，再确认投放位置{note}", target, True
+        if known and source.name not in studio_intake.WRONG_FOLDER.get(media, ()):
+            return None
+        target, note = studio_intake.recommend(rel, kind, names)
+        if known:
+            return f"{source.name}目录中放入了{media}文件{note}", target, True
+        return f"素材未按用途分类，旧工程可保留原位，调整前请核对引用{note}", target, False
+    if (rel.name in {"_ledger.json", "_manifest.json", "_inputs.json"}
+            and top not in (names["publish"], names.get("final"))):
+        unit = Path(names["shots"])
+        if kind == "drama":
+            if len(rel.parts) < 3 or not EPISODE.fullmatch(rel.parts[1]):
+                return "分镜记录缺少集号，请先核对所属集及内部引用", unit, False
+            unit /= rel.parts[1]
+        if rel.parent == unit:
+            return None
+        return "分镜记录需与对应分镜同级，请核对旧工程引用", unit / rel.name, False
+    if len(rel.parts) == 1 or top not in names.values():
+        if not media and re.search("说明|备忘|项目记录", rel.stem):
+            return "散放的项目说明，请核对归属", Path(names["project"]) / rel.name, False
+        target, note = studio_intake.recommend(rel, kind, names)
+        reason = "根目录散件" if len(rel.parts) == 1 else "非标准目录"
+        return f"{reason}，若是原件请按用途投放{note}", target, False
+    if top == names["shots"]:
+        parts = rel.parts[1:-1]
+        unit = Path(top)
+        if kind == "drama":
+            if not parts or not EPISODE.fullmatch(parts[0]):
+                target, note = studio_intake.recommend(rel, kind, names)
+                return f"分镜工作文件需按集存放，若是原件请按用途投放{note}", target, False
+            unit /= parts[0]
+            parts = parts[1:]
+        group = parts[0] if parts else ""
+        if media == "音频" and group != "音频":
+            return "分镜音轨应归入本单元音频目录，原始录音放资产区音频目录", unit / "音频" / rel.name, False
+        if media == "视频":
+            if group in ("视频段", "成片"):
+                if len(parts) == 1:
+                    return None
+                return "只统计目录直属视频，核对是否为当前版本", unit / group / rel.name, False
+            return "按用途核对视频段或成片，不能直接选为主片", unit / "视频段" / rel.name, False
+        if media == "图片" and (group == "音频" or not group and "首帧" in rel.stem):
+            return "核对是否为本单元首帧，分镜图可随分镜稿保存", unit / "首帧" / rel.name, False
+    if (top in (names["project"], names["script"], names["prompts"], names["story"],
+                names["performance"], names["plates"])
+            and media in ("音频", "视频", "图片")):
+        if media == "图片" and top == names["plates"]:
+            return None
+        unit_file = len(rel.parts) == 3 and EPISODE.fullmatch(rel.parts[1])
+        if len(rel.parts) > 2 and not (unit_file or rel.parent == Path(names["prompts"])
+                                      or media == "视频" and top in (names["script"], names["prompts"])):
+            return None  # 不拆开嵌套的工作包。
+        target, note = studio_intake.recommend(rel, kind, names)
+        return f"制作目录散放{media}，若是原件请按用途投放，整理前请核对引用{note}", target, False
+    return None
+
+
 def _protected(root, files, candidates, shots):
     """检查活动文本中的文件名，包括网址转义和 JSON 的中文转义。报告只返回路径。"""
     protected = {}
@@ -138,7 +209,9 @@ def _protected(root, files, candidates, shots):
                                 protected[src] = "分镜目录内含表格的稿件"
                             elif re.search(r"\]\s*\(|\]\s*:|(?:src|href)\s*=|(?:\.\.?[/\\])", line):
                                 protected[src] = "文件中含相对引用"
-                        elif src not in protected and (name in line or escaped in line):
+                        elif src not in protected and (name in line or escaped in line
+                                or "@" + src.stem.casefold() in line
+                                or "@" + json.dumps(src.stem)[1:-1].casefold() in line):
                             protected[src] = "可能被引用于 " + rel.as_posix()
         except UnicodeError:
             return {p: "存在未能检查编码的文件 " + rel.as_posix() for p in candidates}
@@ -146,20 +219,25 @@ def _protected(root, files, candidates, shots):
 
 
 def inspect(root, form, names):
-    conflicts, review, moves, duplicates = [], [], [], []
+    conflicts, review, moves, duplicates, misplaced = [], [], [], [], []
     files = dict(_walk(root, conflicts))
     by_size, assets, proposed = defaultdict(list), defaultdict(list), defaultdict(list)
     digests = {}
     project = names["project"]
-    active = set(names.values()) - {"__none__"}
+    commerce = form == "short" and state_io.commerce_project(root)
+    kind = "commerce" if commerce else form
+    categories = {Path(rel) for rel, _ in studio_intake.inputs(kind, names)}
 
     def digest(rel):
         if rel not in digests:
             digests[rel] = sha256_file(root / rel)
         return digests[rel]
 
-    def hold(rel, reason, dst=None):
-        review.append({"path": rel.as_posix(), "reason": reason, "target": dst.as_posix() if dst else ""})
+    def hold(rel, reason, dst=None, wrong=False):
+        item = {"path": rel.as_posix(), "reason": reason, "target": dst.as_posix() if dst else ""}
+        review.append(item)
+        if wrong:
+            misplaced.append(item)
 
     for sub in sorted(PRIVATE | {"history", "_cleanup_held"}):
         if (root / sub).is_dir():
@@ -171,6 +249,8 @@ def inspect(root, form, names):
             hold(Path(sub), "旧位置，需核对内部链接与历史记录", target)
     for rel, meta in files.items():
         if set(rel.parts[:-1]) & PRIVATE:
+            continue
+        if rel.parts[0] in {names["assets"], names["inbox"]} and not studio_intake.material_file(rel, meta):
             continue
         ext = rel.suffix.lower()
         if meta.st_size and rel.name not in RECORDS and meta.st_nlink == 1:
@@ -189,20 +269,14 @@ def inspect(root, form, names):
                 hold(rel, "未确认目标集，保留原位", dst)
             else:
                 proposed[dst].append(rel)
-        elif len(rel.parts) == 1:
-            hold(rel, "根目录散件，需确认用途")
-        elif rel.parts[0] not in active:
-            hold(rel, "非标准目录，需确认用途")
+        elif finding := _material_review(root, rel, kind, names, categories):
+            hold(rel, *finding)
         elif (rel.parts[0] in {names["project"], names["shots"], names["script"], names["prompts"]}
               and (ext in SUBTITLES or ext in {".txt", ".md"} and PROMPT.search(rel.stem))):
             hold(rel, "核对所属集和工作包内部引用")
         elif form == "drama" and rel.parts[0] in (names["script"], names["prompts"], names["shots"],
                                                    names["performance"]) and len(rel.parts) == 2:
             hold(rel, "未归入第N集")
-        elif ext in {".mp4", ".mov", ".webm"} and rel.parts[0] in (names["shots"], names["script"],
-                                                                   names["prompts"]):
-            if rel.parent.name not in ("成片", "视频段"):
-                hold(rel, "核对片段或整片用途，禁止自动选为主片")
     if form == "short":
         try:
             state_io.short_master(root)
@@ -222,7 +296,6 @@ def inspect(root, form, names):
                 duplicates.append({"sha256": sha, "size": size, "paths": [p.as_posix() for p in paths]})
 
     protected = _protected(root, files, [src for group in proposed.values() for src in group], Path(names["shots"]))
-    commerce = form == "short" and state_io.commerce_project(root)
     for dst, sources in proposed.items():
         if len(sources) != 1:
             conflicts.append(f"多份稿件指向 {dst.as_posix()}：" + "、".join(p.as_posix() for p in sources))
@@ -239,7 +312,7 @@ def inspect(root, form, names):
             moves.append({"source": src.as_posix(), "target": dst.as_posix(), "sha256": digest(src),
                           "action": "archive" if exists else "move"})
     return {"ok": not conflicts, "form": form, "scanned": len(files), "moves": moves, "review": review,
-            "duplicates": duplicates, "conflicts": conflicts, "applied": False}
+            "misplaced": misplaced, "duplicates": duplicates, "conflicts": conflicts, "applied": False}
 
 
 def _move(src, dst):

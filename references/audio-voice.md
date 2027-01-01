@@ -8,12 +8,16 @@
 - [二、原生音频 vs 后期配音（决策）](#二原生音频-vs-后期配音决策)
 - [三、角色音色表（一次定，全剧用）](#三角色音色表一次定全剧用)
 - [四、台词标注与拆句（对接 TTS）](#四台词标注与拆句对接-tts)
-- [五、Edge TTS 落地（免费本地方案）](#五edge-tts-落地免费本地方案)
+- [五、Edge TTS 配音示例](#五edge-tts-配音示例)
 - [六、BGM 与音效](#六bgm-与音效)
 - [七、合流与发布前检查](#七合流与发布前检查)
 - [八、与现有文档的关系](#八与现有文档的关系)
 
 ## 一、声音四轨设计（在分镜阶段一并规划）
+
+先按[作品文件管理](project-files.md)核对音频原件和许可。短视频和带货视频的独立录音、配乐、音效放在 `01_资产/音频/`，短剧放在 `05_资产/音频/` 供各集共用。使用实拍原声时直接引用原片，记录取用的时间范围。现成录音和音乐也只引用一份。
+
+新配音、剪辑片段、降噪和混音版本放在短片的 `04_分镜/音频/` 或短剧的 `07_分镜/第N集/音频/`，加工后的配乐放在其中的 `BGM/`。在文件名中区分用途和版本，保留原声。带货片选定完整主音轨后，按[商品剪辑规则](commerce-media.md)登记到商品卡。
 
 每个镜头在设计时就标注四条声音轨的去向：
 
@@ -86,18 +90,20 @@
 4. 情绪统一用 style 标注（angry/fearful/cheerful）
 5. 内心独白单独一段，不与外部对话合并
 
-## 五、Edge TTS 落地（免费本地方案）
+## 五、Edge TTS 配音示例
+
+以下示例在本片或本集分镜工作区的 `音频/` 内运行。按实际角色、镜号和版本替换文件名。使用外部语音服务前核对文本外传授权。
 
 ```bash
 # 单段生成（rate/pitch 按音色表）
-edge-tts --voice zh-CN-XiaoxiaoNeural --rate=+0% --pitch=+0Hz --text "文本" --write-media out.mp3
+edge-tts --voice zh-CN-XiaoxiaoNeural --rate=+0% --pitch=+0Hz --text "文本" --write-media 旁白_镜01_v001.mp3
 
 # 列出全部可用音色（查中文音色）
 edge-tts --list-voices | grep zh-CN
 ```
 
 批量与进阶（多角色自动分轨、按标注自动参数、字幕对齐）可参考开源项目 novel2voice 的脚本链（generate_audiobook.py，支持 【角色】 标签自动识别）。
-本机如需音频拼接与响度标准化，用 ffmpeg（本机已有）：拼接 `ffmpeg -f concat -i list.txt -c copy out.mp3`；响度达标 `ffmpeg -i in.mp3 -af loudnorm=I=-16:TP=-1.5:LRA=11 out.mp3`（单遍 loudnorm 打不到目标，实测可偏离 3.7dB——重要交付跑两遍）。
+拼接同编码、同参数的音频可用 `ffmpeg -f concat -i list.txt -c copy 旁白_拼接_v001.mp3`。响度调整可用 `ffmpeg -i 旁白_拼接_v001.mp3 -af loudnorm=I=-16:TP=-1.5:LRA=11 旁白_调平_v001.mp3`。单遍处理可能偏离目标，重要交付跑两遍并复核。
 
 ## 六、BGM 与音效
 

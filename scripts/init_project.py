@@ -32,6 +32,8 @@ def init_project(root, episodes):
         if existing and existing != "drama":
             raise ValueError(f"已有 {existing} 项目，禁止混建短剧")
         if existing:
+            if studio.pending_intake(root, existing):
+                raise ValueError("正在投放素材，请先按 studio.py prepare 的核对结果正式建档")
             cfg = studio.load_config(root)
             if studio.detect_layout(root, cfg) != "v3" or studio.resolve_layout(root, cfg) != studio.LAYOUT_V3:
                 print(f"识别到旧布局，保留原目录和文件：{root}")

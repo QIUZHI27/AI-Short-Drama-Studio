@@ -76,6 +76,8 @@ python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_
 
 示例中的 `作品` 是项目根目录，输入输出路径均相对于它。新短剧每镜规格放进 `02_项目文档/_inputs/第N集/`，全剧共用的工作流与目标配置只在上一级存一份。普通短片用 `02_项目/_inputs/`，省去集号。带货变体复用按[带货活动](commerce-campaign.md)保留在 `02_项目/commerce/`。回执已绑定的旧规格保留原路径。以下内容按实际平台、模型和源文件替换，不要传入原始请求头、带签名的下载链接或密钥。仅提交真实送出的最终正文。
 
+在 `references` 中填写实际送入的文件路径。同一场景跨集复用时，逐镜引用同一个 `05_资产/场景/破败茶棚.png`。使用加工后的首帧或音轨时，引用分镜工作区中的相应版本。不要将原件另存到 `_inputs/`。下例采用[新作品分类目录](project-files.md)，已有作品和仓库样例按实际路径引用。
+
 ```json
 {
   "version": 1,
@@ -87,7 +89,7 @@ python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_
   "seed": 42,
   "width": 960, "height": 544, "frames": 96, "fps": 24,
   "references": [
-    {"role": "character", "path": "05_资产/顾寒.png", "purpose": "固定发束、衣领和袖口"},
+    {"role": "character", "path": "05_资产/角色/顾寒.png", "purpose": "固定发束、衣领和袖口"},
     {"role": "first_frame", "path": "07_分镜/第1集/首帧/段01/定稿.png", "purpose": "右手在碗左侧"},
     {"role": "last_frame", "path": "07_分镜/第1集/首帧/段02/定稿.png", "purpose": "食指停在缺口处，衔接下一段首帧"}
   ],

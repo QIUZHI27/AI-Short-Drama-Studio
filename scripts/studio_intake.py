@@ -2,6 +2,7 @@
 import os
 import re
 import stat
+from pathlib import Path
 
 if __package__:
     from .state_io import EXCLUDED_DIRS
@@ -14,21 +15,37 @@ ART = (("角色", "角色图、人物设定或服装参考"),
        ("场景", "场景图、环境参考或空间设定"),
        ("道具", "道具图和细节参考"))
 AUDIO = ("音频", "配音、音乐、音效及已有录音")
-SCRIPT = ("脚本资料", "选题、需求、文案或已有脚本")
+SCRIPT = ("脚本资料", "选题、需求、文案、已有脚本或字幕（SRT、VTT、ASS）")
+BOARDS = ("已有分镜", "已有分镜表、分镜图、宫格稿或动态分镜")
+LICENSE = ("授权凭证", "可用素材、肖像和音乐的授权范围与期限")
+FOOTAGE = ("实拍视频", "实拍原片或可用片段")
 ASSETS = {
-    "short": (SCRIPT, *ART, ("实拍视频", "实拍原片或可用片段"), ("参考", "风格参考片、画面示例"), AUDIO),
+    "short": (SCRIPT, BOARDS, *ART, FOOTAGE, ("参考", "风格参考片、画面示例"), AUDIO, LICENSE),
     "drama": (*ART, AUDIO),
     "commerce": (("商品原图", "同一商品规格的正面、背面、细节和包装原图"),
                  ("实拍视频", "商品开箱、使用演示或实测原片"),
                  ("规格证明", "规格参数、商品说明及卖点依据"),
                  ("报价凭证", "标明价格、活动条件和有效期的凭证"),
-                 ("授权凭证", "可用素材、肖像和音乐的授权范围与期限"),
-                 AUDIO, ("风格参考", "只供参考的样片、画面风格"), SCRIPT),
+                 LICENSE, ("品牌素材", "品牌标识、包装规范、品牌色及字体"),
+                 AUDIO, ("风格参考", "只供参考的样片、画面风格"), SCRIPT, BOARDS),
 }
 INBOX = (("原著", "原著、故事梗概或改编素材"),
-         ("已有剧本", "已有剧本、分集大纲或分场稿，按集标明文件名"),
-         ("参考资料", "风格参考片、世界观资料或其他设定"))
+         ("已有剧本", "已有剧本、分集大纲、分场稿或字幕（SRT、VTT、ASS），按集标明文件名"),
+         BOARDS, FOOTAGE, LICENSE, ("参考资料", "风格参考片、世界观资料或其他设定"))
 SUPPORT_FOLDERS = {name for name, _ in ASSETS["commerce"]} - {"商品原图", "实拍视频"}
+MEDIA = {
+    "音频": {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aif", ".aiff"},
+    "视频": {".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"},
+    "图片": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".avif", ".psd"},
+    "字幕": {".srt", ".vtt", ".ass", ".ssa"},
+}
+# 只拦能由文件类型确定的错投。图文设定、凭证截图、带字幕的原片和参考包允许混合格式。
+WRONG_FOLDER = {
+    "音频": {"商品原图", "角色", "场景", "道具", "实拍视频", "已有分镜", "脚本资料", "已有剧本"},
+    "视频": {"商品原图", "音频", "脚本资料", "已有剧本"},
+    "图片": {"音频", "实拍视频"},
+    "字幕": {"商品原图", "角色", "场景", "道具", "音频"},
+}
 
 
 def inputs(kind, layout):
@@ -37,6 +54,84 @@ def inputs(kind, layout):
             yield f"{layout['inbox']}/{folder}", label
     for folder, label in ASSETS[kind]:
         yield f"{layout['assets']}/{folder}", label
+
+
+def media_type(path):
+    suffix = path.suffix.casefold()
+    return next((media for media, extensions in MEDIA.items() if suffix in extensions), "")
+
+
+def media_header(path):
+    """只核对投放区内的常见格式标记。无法确认的容器、短文件或无标记格式不推断。"""
+    with path.open("rb", buffering=0) as stream:
+        head = stream.read(64)
+    if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")):
+        return "图片"
+    if head.startswith(b"RIFF"):
+        return {b"WAVE": "音频", b"WEBP": "图片", b"AVI ": "视频"}.get(head[8:12])
+    if head.startswith((b"fLaC", b"ID3\x02", b"ID3\x03", b"ID3\x04")):
+        return "音频"
+    if head.startswith(b"OggS") and (b"OpusHead" in head or b"\x01vorbis" in head):
+        return "音频"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"M4A ", b"M4B "):
+            return "音频"
+        if brand in (b"heic", b"heix", b"avif"):
+            return "图片"
+        if brand in (b"mp41", b"mp42", b"isom", b"M4V ", b"qt  "):
+            # 仅能排除普通图片，不能断定容器内是否含视频轨。
+            return "音视频"
+    return None
+
+
+def material_file(path, meta):
+    """计数和错投核对使用相同的有效文件范围。"""
+    name = path.name.casefold()
+    return (meta.st_size and not name.startswith((".", "~$", "api_key"))
+            and not name.endswith((".tmp", ".bak", ".lock", ".part", "~"))
+            and name not in {"desktop.ini", "thumbs.db"})
+
+
+def recommend(path, kind, layout, media=None):
+    """只给原件归属建议。没有足够用途信息的图片先按参考图提示，不当作商品或角色原图。"""
+    stem = path.stem.casefold()
+    media = media or media_type(path)
+    script = "已有剧本" if kind == "drama" else "脚本资料"
+    reference = {"short": "参考", "commerce": "风格参考", "drama": "参考资料"}[kind]
+    if media == "音频":
+        folder = "音频"
+    elif media == "字幕":
+        folder = script
+    elif re.search(r"分镜|宫格|storyboard|^sb$", stem):
+        folder = "已有分镜"
+    elif media in ("视频", "音视频"):
+        folder = reference if re.search("参考|样片|对标", stem) else "实拍视频"
+    elif re.search("授权|许可|版权", stem):
+        folder = "授权凭证"
+    elif kind == "commerce" and re.search("品牌|商标|logo|包装规范", stem):
+        folder = "品牌素材"
+    elif kind == "commerce" and re.search("报价|价格|促销|优惠", stem):
+        folder = "报价凭证"
+    elif kind == "commerce" and re.search("规格|参数|质检", stem):
+        folder = "规格证明"
+    elif kind == "drama" and (re.search("原著|原书|小说|梗概", stem)
+                              or path.suffix.casefold() in {".epub", ".mobi", ".azw3"}):
+        folder = "原著"
+    elif re.search("参考|样片|对标", stem):
+        folder = reference
+    elif media == "图片":
+        choices = ("商品原图",) if kind == "commerce" else ("角色", "场景", "道具")
+        folder = next((c for c in choices if c in stem), reference)
+    elif kind == "drama" and not re.search("剧本|脚本|大纲|分场|台词", stem):
+        folder = reference
+    else:
+        folder = script
+    target = next(Path(rel) for rel, _ in inputs(kind, layout) if Path(rel).name == folder)
+    note = ""
+    if media == "图片" and folder == reference:
+        note = "，同款商品照片可放商品原图" if kind == "commerce" else "，也可按用途归入角色、场景或道具"
+    return target / path.name, note
 
 
 def brief_guide(guide):
@@ -121,7 +216,7 @@ def episode_count(root, layout, requested):
 def inspect(root, kind, layout, directories):
     """仅允许指定投放区有素材，遍历前检查链接，绝不读取或转移文件内容。"""
     destinations = dict(inputs(kind, layout))
-    counts = dict.fromkeys(destinations, 0)
+    received = {rel: [] for rel in destinations}
     planned = set(directories)
     present = set()
     stack = [(root, None)] if root.is_dir() else []
@@ -135,20 +230,26 @@ def inspect(root, kind, layout, directories):
                     raise ValueError(f"目录含其他内容，请另选空文件夹或核对位置：{path}")
                 if category and path.name in ("02_项目", "02_项目文档", ".git"):
                     raise ValueError(f"投放区混入其他项目：{path}")
-                if category and (path.name.casefold() in EXCLUDED_DIRS or path.name.casefold().endswith("云端ai key")):
+                if category and (path.name.casefold() in EXCLUDED_DIRS
+                                 or path.name.casefold() in (".venv", "node_modules")
+                                 or path.name.casefold().endswith("云端ai key")):
                     continue
                 if not category:
                     present.add(rel)
                 stack.append((path, rel if rel in destinations else category))
                 continue
             meta = path.lstat()
+            if (not category and path.name != "studio.json" and stat.S_ISREG(meta.st_mode)
+                    and material_file(path, meta) and not any(
+                        d.casefold().endswith("云端ai key") for d in path.relative_to(root).parts[:-1])):
+                target, note = recommend(path, kind, layout)
+                raise ValueError(f"文件在投放区外：{path}。若是本作原件，建议放入 {target.as_posix()}{note}。"
+                                 "若是其他项目，请另选空文件夹")
             if not category or path.name == "studio.json" or not stat.S_ISREG(meta.st_mode):
                 raise ValueError(f"请另选空文件夹或核对文件位置：{path}")
-            if (not path.name.lower().startswith((".", "~$", "api_key"))
-                    and not path.name.lower().endswith((".tmp", ".bak", ".lock", ".part", "~"))
-                    and path.name.lower() not in ("desktop.ini", "thumbs.db")
-                    and meta.st_size):
-                counts[category] += 1
-    guide = [{"relative": rel, "path": str(root / rel), "label": label, "count": counts[rel]}
+            if material_file(path, meta):
+                received[category].append(rel)
+    guide = [{"relative": rel, "path": str(root / rel), "label": label,
+              "count": len(received[rel]), "files": sorted(received[rel])}
              for rel, label in destinations.items()]
     return guide, planned - present

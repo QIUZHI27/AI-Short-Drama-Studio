@@ -43,7 +43,10 @@ def _action(info):
     tint = "attention" if action["kind"] in ("review", "recover", "repair") else ""
     verb = "更新进度"
     cmd = _command("status", " --brief" + (f" --episode {ep}" if ep else ""))
-    if check and not check["ok"] and check["repair"]["items"]:
+    if action["kind"] == "archived":
+        tag, verb = "封存中", "预览恢复"
+        cmd = _command("archive", f" --restore {info['archive_id']}")
+    elif check and not check["ok"] and check["repair"]["items"]:
         item = check["repair"]["items"][0]
         tag, tint, verb = "先修", "attention", "修复后复查"
         ep = next((m[1] for part in Path(item["target"]).parts if (m := re.fullmatch(r"第(\d+)集", part))), None)
@@ -152,6 +155,8 @@ def _value(key, value):
 def _row_action(ep, report, issues):
     """附检查时优先呈现该集定位到的失败，不能在已通过的项目里继续催用户做相同检查。"""
     step = ep["step"]
+    if step["kind"] == "archived":
+        return step["title"], step["target"]
     if report:
         if report["ok"] and step["kind"] == "check":
             return "核对分镜与出片范围", step["target"]

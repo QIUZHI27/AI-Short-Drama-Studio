@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.8.0
+  version: 4.9.0
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -15,8 +15,9 @@ metadata:
 1. **识别需求**。从技能根只读运行 `python scripts/studio.py route "用户原话"`。本轮或上下文已明确作品路径时直接加 `--root "作品目录"`，不用再问。结合否定语句、用户点名的阶段与历史确认核对结果。只借鉴参考片不等于复刻。遇 `skip` 跳过工作室，`clarify` 先澄清，均不建目录。
 2. **先选作品文件夹**。新做短视频、短剧、带货视频都先走[素材投放流程](references/project-files.md)。`next_step=ask_root` 时只问返回的 `question`，请用户指定新路径或空文件夹。收到路径后用**原始创作需求**加 `--root` 重新分流。直接使用指定目录，不自行套子目录，不在技能目录内建作品。
 3. **先建空目录，再引导**。`next_step=prepare` 时执行返回的 `prepare` 参数数组。成功并核对目录后，向用户列出作品根路径及 `guide` 中每类资源的实际投放位置，说明缺的可留空、同一份只放一次。等用户回复“已放好”“暂无素材”或“只用已给内容”。此前不建配置、不写模板或稿件、不要求用户填内部表格。
-4. **核对投放后建档**。按用户回应在原 `prepare` 后追加 `--materials ready`、`--materials none` 或 `--materials provided`，核对文件和使用范围。只补问仍缺的时长、集数或商品规格等。总集数确定后先补齐各集目录。取得 `init` 参数数组后才在原目录建档，按指定阶段交付。
+4. **核对投放后建档**。按用户回应在原 `prepare` 后追加 `--materials ready`、`--materials none` 或 `--materials provided`。遇 `resolve_materials` 逐项指出重复、冲突或错投的路径和建议去向，保留原件，处理后复查。核对用途，只补问仍缺的时长、集数或商品规格。按总集数补齐目录后完整执行本次返回的 `init` 数组。收件清单见管理目录 `brief.md`。接续原稿先核对版本，原件只引用一次，空脚本和空分镜不计完成。
 5. **接续或查询**。已有工程先执行 `status`，按指定阶段或 `guide` 接手，待回执先核对。若 `read_only=true`，仅执行 `command` 回答问题。原项目与新目标冲突时分开目录，保留原件。
+   **废弃项目及文件**按[封存与恢复](references/project-files.md#封存与恢复)先预览 `studio.py archive`，明确范围和授权才加 `--apply`。整项目原位封存，继续审片可直接打开原审核页，恢复制作前核验并恢复。单文件只隔离确认废弃且未发现引用的原料或草稿，保留片段、成片、审核入口、账本与证据。
 6. **调用复刻技能**。按下方七步流程读取外部 `skill` 的 SKILL.md 并调用执行器。仅拆镜或仅写提示词可直接进入对应技能，遵守该阶段前置条件。
 7. **核验交付**。核对退出码、项目形态与实际产物。缺少工具或输入时明确说明。不得将路由结果、计划或预览当作完成验收。未获授权不提交付费生成。
 
@@ -330,7 +331,7 @@ metadata:
 
 整部短剧或小说改编在项目层统一管理，十段对每一集都适用：
 
-1. **正式建档**。完成文首的空目录准备、投放引导和核对后运行 `python scripts/studio.py init <项目目录> --from-prepared --episodes N --title "剧名"`，生成 `02_项目文档/studio.json` 和十一目录骨架（`01_原始素材投放区/ 02_项目文档/ 03_故事/ 04_剧本/ 05_资产/ 06_表演/ 07_分镜/ 08_提示词/ 09_场景板/ 10_发布/ 11_云端AI key/`）与各集的集级子目录。配置、控制文件、账本和锁、索引、审核证据、看板与历史均归入 `02_项目文档/`，分镜日志与双轨页面归入本集分镜的 `审核/`。`11_云端AI key/` 建四个空文件（`api_key_RH 国内站.txt` / `api_key_RH 国外站 .txt` / `api_key_chenyu.txt` / `api_key_zzai.txt`），与复刻形态 `08_云端AI key/` 同名；已存在的不覆盖，**不要把 Key 值写进任何入库文件**。老项目是旧多集结构（根下 `第X集/{剧本.md,分镜/,成片/}` + `素材/`）时不必搬迁，`studio.py` 自动识别为 v2 布局继续跑，上游四段显示「可跳过」。
+1. **正式建档**。完成文首的投放核对后，执行返回的建档命令，保留 `--from-prepared`、`--materials` 和 `--intake-id`。短剧按[十一目录与分集规则](references/project-files.md)管理，配置、记录、索引、审核证据、看板与历史均归入 `02_项目文档/`，分镜日志与双轨页面归入本集分镜的 `审核/`。各形态建档只留空密钥目录，确需占位时执行 `studio.py keys 作品目录`，不读取或覆盖已有文件。禁止把密钥写入项目。旧多集结构由工作室自动识别为 v2 继续使用。
 2. **分集**：按剧情节点切成 N 集，每集有独立的钩子与收尾，落成 `04_剧本/第N集/剧本.md`。长剧本分批输入时记录实际已读范围（已读的集/场清单），未读部分标「待补」——不凭梗概或前情假设声称读过全剧；源版本冲突以用户最新明确指令为准，无法判断的冲突列出来问，不静默选边。
 3. **素材全剧共用**：人物/场景/道具参考图与 @引用名全剧一套，按用途分入 `05_资产/`，只在造型变化时补新参考图；跨集一致性靠同一批素材 + 同名 @引用。开剧先锁定画幅（短剧投放主流 9:16 竖屏）与视觉风格词，全剧贯通不改；角色音色表同样全剧一套一次定（见 `references/audio-voice.md`），连续性靠台账记录（见 `references/continuity-log.md`）。
 4. **逐集逐段推进**：每集从 05 或 06 段往下走到 10 段，集与集之间用上一集成片尾帧作下一集首镜参考，也可用视频延长续写。每集产出后记一句尾帧画面描述（存 `07_分镜/第N集/尾帧.md`），下集首镜衔接直接引用。
@@ -445,7 +446,7 @@ metadata:
 | `scripts/make_grid.py` | 本地拼宫格（4/6/9/25：`--cols 2/3/5`），替代在线拼图工具 |
 | `scripts/check_refs.py` | 素材与引用核对，按 @引用名检查 `05_资产/` 或 `01_资产/`（v2 回退 `素材/`）文件名——断链引用（Error）/ 待补标注（Warning）/ 闲置素材（Warning）；`--bindings` 多素材绑定自检 |
 | `scripts/check_script.py` | 05 段剧本机检：集号与目录一致（Error）、模板占位残留（Error）、`待补/待核` 标注（Warning）、@引用清单、钩子与收尾是否敷衍、场次编号连续、台词时长预算（`--target` 核对）。`studio.py check` 已串入 |
-| `scripts/init_project.py` | 多集项目脚手架，复用短剧十一目录骨架（含 `10_发布/` 与 `11_云端AI key/` 四个空 Key 文件）与集级子目录（不含 studio.json；要配置文件用 `studio.py init`） |
+| `scripts/init_project.py` | 仅建短剧骨架及分集模板，不含 studio.json。新作品按文首流程先准备空目录并核对投放 |
 | `scripts/dual_review.py` | 短剧和普通短视频用同一播放器核对整片与片段，支持片单筛选、逐文件临时清单、核对采用版本。`--all` 每集一页加总入口，`--json` 与 `--no-write` 只读。两轨有文件才退出 0，仍须人工审片。复刻根退出 2，走 `04_审核/` |
 | `scripts/short_plan.py` | 短视频脚本机检：口播字数是否落在目标时长可听区间、单镜 ≥1.5s、时间轴断档、钩子小节存在且非敷衍、发布包三件是否齐；`--target` 反推口播字数与镜头数 |
 | `scripts/studio.py`、`scripts/studio_intake.py`、`scripts/studio_guide.py`、`scripts/studio_board.py`、`scripts/studio_ui.py` | `route` 分流，`prepare` 建空目录、给投放清单并核对素材，`init` 建档，`status` 看下一步，`check --brief` 定位失败，`board` 生成十段或复刻七步看板，修复建议与集号互链。短剧 `check --episode N` 含共用检查，定稿用全项目 `check --require-review` |
@@ -463,7 +464,7 @@ metadata:
 | `scripts/fix_table_pagination.py` | docx 分页修复（排版后处理）：表格行不跨页＋跨页表头重复、加粗标题与标签行防孤行、表头行与首数据行同页、操作顺序类短段防页界切半 |
 | `scripts/style_code_blocks.py` | docx 代码块视觉后处理：给等宽字体（Consolas）段落补浅底纹＋左侧竖线、左缩进对齐、`keepLines` 防跨页拆断；pPr 按 schema 顺序插入，`--dry-run` 只统计不写盘 |
 | `scripts/check_worker.py`、`scripts/check_cache.py` | `studio.py check` 默认全量只读。反复检查大项目可加 `--incremental`，只在本地保存结果摘要。定稿前做全量复核 |
-| `scripts/state_io.py`、`scripts/project_files.py` | 共用项目路径、写锁和原子替换。`studio.py files` 预览散落、重复与冲突，`--apply` 按计划归位并留存记录 |
+| `scripts/state_io.py`、`scripts/project_files.py`、`scripts/project_archive.py` | 共用路径、锁和原子写入。`studio.py files` 盘点散落、重复与冲突。`studio.py archive` 封存项目、隔离废弃件、校验和恢复 |
 | `scripts/task_ledger.py`、`scripts/generation_trace.py`、`scripts/model_profiles.py`、`scripts/prompt_compiler.py` | `compile` 编排模型专用稿并记录来源区间。`preview` 按模型版本和模式检查参数、引用与写法。新生成用 `submit --input-spec` 记录实际输入。每笔登记可用独立的 `--request-id` 防止重复写账。重试可加 `--strategy` 登记单一改法。回执带 `--attempt`，成功时传原片路径。`verify` 查素材顺序、模型、正文、产物和清单变动。`report` 查实际积分。见 `references/generation-quality.md` |
 | `scripts/prompt_eval.py`、`scripts/quality_report.py`、`scripts/calibration.py`、`scripts/repair_catalog.py`、`scripts/repair_evidence.py` | `run` 核对标注，`report` 计实审和成本，`calibrate` 按集留出，`catalog` 查改法，`strategies` 查同条件改稿、反例及盲评。仅凭实审对照给候选，不能自动升格。详见 `references/evaluation-workflow.md` |
 | `scripts/impact_graph.py` | 改稿影响面依赖图：从分镜 @引用与 S-* 引用建「素材→镜→段」索引，`query` 直接答要重出哪些段并推出成片需重剪；`_impact.json` 是派生文件可随时重建 |
@@ -487,6 +488,7 @@ metadata:
 
 ## 更新记录
 
+- **4.9.0**（2027-01-01）新增项目原位封存、废弃文件隔离、批次校验和恢复，保留片段、成片与双轨审核入口。细分短片、短剧和带货投放目录，建档前检查重复、同名冲突、错投和文件变动。项目说明记录收件清单与用途，接续已有原稿时区分原件与工作稿，空模板不计进度。密钥占位改为按需创建。
 - **4.8.0**（2027-01-01）短视频、短剧和带货视频先选作品文件夹，建好空目录后按实际路径引导投放，核对素材再建档。项目说明保留分类链接。新增 `studio.py files` 盘点散落文件、重复件和位置冲突，确认后可归类并留存移动记录。短剧和短片统一管理配置、账本、看板与历史，旧作品可原位接续。
 - **4.7.0**（2027-01-01）短视频统一按七个目录归类。`05_最终成片/` 只放一份已验收的完整 MP4，播放页、账本、配置和质检归入 `02_项目/`，独立提示词归入 `03_脚本/提示词/`。看板、双轨审核和影响图优先识别主片，带货交付核对发布包中的成片指纹。旧工程沿用已有路径。
 - **4.6.0**（2026-12-26）制作看板可在修复建议和受影响剧集间跳转，取消定位后保留筛选。双轨审核用一个播放器按需切换整片和片段，修复跨目录链接及段号与版本号混淆。盲评支持联动回放、倍速与单侧听音。实片可按时间点复查观察区域，带货审片可按报价或主张筛选并逐镜回放。页面勾选和偏好选择不写入正式审核记录。v4.5.0 的实片报告和带货收据仍按原页面复验。

@@ -3,6 +3,15 @@
 > 用途：把长篇小说变成可排产的结构（章节索引、情节点位置、分集区间），并守住与 `onlyshot-drama` 的职责边界。
 > 本文件管「怎么提取」，不管「写什么」——选题、爽点、钩子、人设弧光都是创作判断，属 `onlyshot-drama`。
 
+## 目录
+
+- [一、职责切分](#一职责切分两个技能不打架的唯一保证)
+- [二、能做什么](#二能做什么)
+- [三、不能做什么](#三不能做什么容易误用的三处)
+- [四、与其他工位的衔接](#四与其他工位的衔接)
+- [五、验收要点](#五验收要点)
+- [六、一个真实的判断边界](#六一个真实的判断边界)
+
 ## 一、职责切分（两个技能不打架的唯一保证）
 
 | 问题 | 归属 | 本技能做什么 |
@@ -21,8 +30,12 @@
 
 ### 2.1 建索引
 
+新短剧先按[作品文件管理](project-files.md)建空目录、引导投放并核对原件。小说放在 `01_原始素材投放区/原著/`，已有改编稿、大纲和字幕放在 `01_原始素材投放区/已有剧本/`。确认本次使用的版本后直接引用原件，不把原文复制到技能目录或各集目录。
+
+建档后从技能根运行，示例中的 `作品` 换成实际作品根路径，`原著.txt` 换成已投放的文件名。
+
 ```bash
-python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt" --root "作品"
+python scripts/novel_index.py index "作品/01_原始素材投放区/原著/原著.txt" --root "作品"
 ```
 
 `--root` 指向已有作品。新短剧与 `studio.py init --novel` 共用 `02_项目文档/_novel/index.json`。根目录已有 `_novel/` 时继续在原位读写，两处都有时先核对。单独处理文本时可省略 `--root`，此时以原著所在目录为基准，不向上查找工程。
@@ -48,7 +61,7 @@ python scripts/novel_index.py candidates "作品" --episodes 24
 正文超过 200KB 时，`index` 只出章节骨架，情节点留空并提示分批：
 
 ```bash
-python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt" --chapters 1-5 --out "作品/02_项目文档/_novel/part1.json"
+python scripts/novel_index.py index "作品/01_原始素材投放区/原著/原著.txt" --chapters 1-5 --out "作品/02_项目文档/_novel/part1.json"
 ```
 
 `--out` 直接指定分卷文件，不能与 `--root` 同用。`candidates` 读取主索引 `index.json`，不会自动合并分卷。`read_range` 记录已分析范围，`unread` 列出待补章节。
@@ -70,8 +83,8 @@ python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt"
 ## 四、与其他工位的衔接
 
 ```text
-原著.txt
-   ↓ novel_index.py index 原著.txt --root 作品
+01_原始素材投放区/原著/原著.txt
+   ↓ 按上方建索引命令读取原件
 02_项目文档/_novel/index.json（章节 + 情节点位置）
    ↓ candidates 给区间建议（人确认边界）
 04_剧本/第1集/剧本.md …（剧本台）
@@ -79,7 +92,7 @@ python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt"
 成片
 ```
 
-`studio.py init --novel 原著.txt` 在初始化时顺带建索引。`studio.py status` 会在有索引但某章未分析时提示。
+如需在正式建档时一并建索引，按[作品文件管理](project-files.md)核对投放，保留本次 `init` 命令的全部参数，在末尾追加 `--novel "作品/01_原始素材投放区/原著/原著.txt"`。先确认索引生成成功，后续可用 `studio.py status` 查看未分析章节提示。
 
 ## 五、验收要点
 

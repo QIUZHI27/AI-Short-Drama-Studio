@@ -54,6 +54,9 @@ JSON_CALLS = [
     ("studio status", ["studio.py", "status", DEMO, "--json"]),
     ("studio files", ["studio.py", "files", DEMO, "--json"]),
     ("studio prepare", ["studio.py", "prepare", "{sample}/intake", "--form", "short", "--json"]),
+    ("studio intake", ["studio.py", "prepare", "{sample}/intake", "--form", "short",
+                      "--materials", "none", "--target", "30", "--json"]),
+    ("studio archive", ["studio.py", "archive", DEMO, "--project", "--json"]),
     ("studio check", ["studio.py", "check", DEMO, "--json"]),
     ("validate_storyboard",
      ["validate_storyboard.py", f"{DEMO}/07_分镜/第1集/sb.json", "--json", "--no-log"]),
@@ -174,9 +177,18 @@ def check_repo(root):
                     or not payload.get("guide") or not (sample / "intake/01_资产/脚本资料").is_dir()
                     or any(p.is_file() for p in (sample / "intake").rglob("*"))):
                 add("FAIL", "I2", "首次准备未建好投放区或提前写了文件", "核对 prepare 与 init 的职责")
+            if label == "studio intake" and (rc or not isinstance(payload, dict)
+                    or payload.get("next_step") != "verify_materials" or not payload.get("intake_id")
+                    or payload["intake_id"] not in payload.get("init", []) or payload.get("issues") != []
+                    or any(p.is_file() for p in (sample / "intake").rglob("*"))):
+                add("FAIL", "I2", "核对收件时缺少建档版本或提前写了文件", "核对 prepare 的确认流程")
+            if label == "studio archive" and (rc or not isinstance(payload, dict)
+                    or payload.get("state") != "preview" or payload.get("moves") != []
+                    or payload.get("in_place") is not True or payload.get("applied") is not False):
+                add("FAIL", "I2", "整项目预览改变了文件位置或状态异常", "核对封存预览")
             if label == "studio files" and (rc or not isinstance(payload, dict)
                     or payload.get("ok") is not True or payload.get("applied") is not False
-                    or not all(isinstance(payload.get(k), list) for k in ("moves", "review", "duplicates", "conflicts"))
+                    or not all(isinstance(payload.get(k), list) for k in ("moves", "review", "duplicates", "conflicts", "misplaced"))
                     or not any(isinstance(row, dict) and row.get("path") == "studio.json"
                                and row.get("target") == "02_项目文档/studio.json" for row in payload["review"])):
                 add("FAIL", "I2", "示例盘点缺少根目录旧配置或预览状态异常", "核对文件管理的 JSON 契约")

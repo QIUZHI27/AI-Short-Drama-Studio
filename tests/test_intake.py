@@ -13,11 +13,11 @@ from unittest.mock import patch
 from scripts import studio
 
 
-SHORT = {f"01_资产/{name}" for name in ("脚本资料", "角色", "场景", "道具", "实拍视频", "参考", "音频")}
-DRAMA = ({f"01_原始素材投放区/{name}" for name in ("原著", "已有剧本", "参考资料")}
+SHORT = {f"01_资产/{name}" for name in ("脚本资料", "角色", "场景", "道具", "实拍视频", "参考", "音频", "已有分镜", "授权凭证")}
+DRAMA = ({f"01_原始素材投放区/{name}" for name in ("原著", "已有剧本", "参考资料", "已有分镜", "授权凭证", "实拍视频")}
          | {f"05_资产/{name}" for name in ("角色", "场景", "道具", "音频")})
 COMMERCE = {f"01_资产/{name}" for name in
-            ("商品原图", "实拍视频", "规格证明", "报价凭证", "授权凭证", "音频", "风格参考", "脚本资料")}
+            ("商品原图", "实拍视频", "规格证明", "报价凭证", "授权凭证", "音频", "风格参考", "脚本资料", "品牌素材", "已有分镜")}
 CASES = (("做短视频", "short", SHORT), ("做短剧", "drama", DRAMA), ("做带货视频", "short", COMMERCE))
 
 
@@ -103,6 +103,44 @@ class Intake(unittest.TestCase):
                 self.assertEqual({g["relative"]: g["count"] for g in again["guide"]}, counts)
                 self.assertEqual(before, self.snapshot())
 
+    def test_three_workflows_block_duplicates_and_wrong_categories_before_writing(self):
+        for query, form, _ in CASES:
+            with self.subTest(query=query):
+                self.root = self.base / query
+                flags = ["--form", form, "--json"]
+                flags += ["--target", "15"] if form == "short" else ["--episodes", "2"]
+                if "带货" in query:
+                    flags += ["--profile", "commerce"]
+                report = json.loads(self.call("prepare", *flags))
+                self.assertEqual(len(report["directories"]),
+                                 {"做短视频": 30, "做短剧": 57, "做带货视频": 32}[query])
+                inputs = {Path(g["path"]).name: Path(g["path"]) for g in report["guide"]}
+                photo = inputs["商品原图" if "带货" in query else "角色"] / "主图.png"
+                misplaced = inputs["音频"] / "文件.png"
+                for p in (photo, misplaced):
+                    p.write_bytes(b"sample")
+                before = self.snapshot()
+                plan = json.loads(self.call("prepare", *flags, "--materials", "ready"))
+                self.assertEqual(plan["next_step"], "resolve_materials")
+                self.assertNotIn("init", plan)
+                self.assertEqual(len(plan["audit"]["duplicates"]), 1)
+                self.assertTrue(plan["audit"]["misplaced"][0]["target"])
+                self.call("init", *[v for v in flags if v != "--json"], reject=True)
+                self.assertEqual(before, self.snapshot())
+                misplaced.unlink()
+                plan = json.loads(self.call("prepare", *flags, "--materials", "ready"))
+                self.assertIn("init", plan)
+                photo.write_bytes(b"changed")
+                self.execute(plan["init"], reject=True)
+                self.assertEqual(list(p for p in self.root.rglob("*") if p.is_file()), [photo])
+                accepted = json.loads(self.call("prepare", *flags, "--materials", "ready"))
+                self.execute(accepted["init"])
+                brief = next(self.root.rglob("brief.md")).read_text(encoding="utf-8")
+                self.assertIn("收件 1 份", brief)
+                self.assertIn(photo.relative_to(self.root).as_posix(), brief)
+                self.assertIn("总集数：2 集" if form == "drama" else "目标时长：15 秒", brief)
+                self.assertEqual([p for p in self.root.rglob("*.png")], [photo])
+
     def test_prepared_shop_can_be_activated_without_overwriting_product_inputs(self):
         flags = ("--form", "short", "--profile", "commerce", "--json")
         ready = (*flags, "--materials", "ready")
@@ -177,7 +215,7 @@ class Intake(unittest.TestCase):
         args = ("--form", "short", "--profile", "commerce", "--target", "15", "--json")
         self.call("prepare", *args)
         for rel in ("授权凭证/许可.png", "报价凭证/价格.png", "音频/配音.wav", "风格参考/示例.mp4"):
-            (self.root / "01_资产" / rel).write_bytes(b"fixture")
+            (self.root / "01_资产" / rel).write_bytes(rel.encode())
         plan = json.loads(self.call("prepare", *args, "--materials", "ready"))
         self.execute(plan["init"])
         assets = studio.collect(self.root)["stages"][5]
@@ -230,6 +268,18 @@ class Intake(unittest.TestCase):
         self.call("prepare", *flags, "--materials", "ready", reject=True)
         self.call("init", "--form", "short", "--target", "30", reject=True)
         self.assertEqual(self.snapshot(), before)
+
+    def test_provided_scope_and_plain_text_receipt_do_not_hide_existing_materials(self):
+        flags = ("--form", "short", "--target", "25")
+        self.call("prepare", *flags)
+        (self.root / "01_资产/脚本资料/自备原稿.txt").write_text("待选稿", encoding="utf-8")
+        self.assertIn("自备原稿.txt", self.call("prepare", *flags, "--materials", "provided"))
+        none = json.loads(self.call("prepare", *flags, "--materials", "none", "--json"))
+        self.assertNotIn("init", none)
+        result = json.loads(self.call("prepare", *flags, "--materials", "provided", "--json"))
+        self.execute(result["init"])
+        self.assertIn("只用用户已给内容", studio.collect(self.root)["guide"]["reason"])
+        self.assertIn("01_资产/脚本资料/", (self.root / "03_脚本/脚本.md").read_text(encoding="utf-8"))
 
     def test_invalid_arguments_and_unrelated_paths_never_create_a_partial_project(self):
         for args in (("--form", "short", "--episodes", "2"), ("--form", "drama", "--episodes", "0"),

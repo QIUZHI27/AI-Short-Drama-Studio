@@ -4,7 +4,7 @@
 
 ## 一、架构
 
-技能包三段式：主入口 `SKILL.md`（触发示例 72 类 / 十段弹性路由双形态 / 四种入口模式 / 对标参考流程 / 铁律与核心公式 / 平台硬约束 / 成本纪律 / 排障速查 / 项目层多集）→ `references/` 28 篇按需加载工艺文档（含 stage-router 十段路由总纲、concept-anchor 概念三路径、worldbuilding-rules 世界观规则、treatment-audit 分场审计与剧本融合、performance-craft 表演五支柱、review-rubric 审查规则表、novel-adaptation 原著改编）→ `scripts/` 34 个工程脚本（含 task_ledger 任务台账、impact_graph 改稿影响面、estimate_cost 成本估算、measure_ref 对标测量、review_check 审查记录、review_ledger 视觉验收账本、novel_index 原著索引、check_skill 技能自身体检、check_contract 契约核验、migrate_storyboard 分镜迁移、add_toc 目录维护、run_trigger_eval 触发评测）。数据流：用户素材（完整剧本 / 一句话梗概 / 长篇小说）→ 工作室项目（`studio.py init`：`studio.json` + 七目录 + 三份控制文件 + `场景板/` + 各集集级子目录；`--novel` 时另建 `_novel/index.json`）→ 十段推进（01 概念 → 02 角色 → 03 世界观〔可选〕→ 04 分场 → 05 剧本融合 → 06 资产 → 07 表演〔可选〕→ 08 分镜提示词〔技法 A 分镜智能体 / 技法 B 宫格直生〕→ 09 出片 → 10 后期发布）→ 门禁串联（`studio.py check`：`check_script` / `validate_storyboard` / `check_refs` / `manifest verify`（含提示词哈希）/ `check_scene_plates` / `lint_prompt`）→ 成片与发布包装。旁路记录：`_tasks.jsonl` 任务台账（成本）、`_impact.json` 依赖图（改稿影响面）、`_reviews/` 审查记录。布局兼容：v2 旧项目（根下 `第X集/{剧本.md,分镜/,成片/}` + `素材/`）由 `studio.py` 的 `detect_layout` 自动判别，不迁移。本工作区（git 仓库）为开发源；发布面=GitHub；使用面=本机技能实体（静态复制，`scripts/sync_entity.py` 一键同步）。另有 `tools/` 20 个生产线沉淀工具（`rv_*` 视频反推 6 个 / `biz_*` 工艺线 13 个 / `fit_table_columns`），不参与技能安装、`SKILL.md` 不引用，入口见 `tools/README.md`。
+技能包三段式：主入口 `SKILL.md`（触发示例 72 类 / 十段弹性路由双形态 / 四种入口模式 / 对标参考流程 / 铁律与核心公式 / 平台硬约束 / 成本纪律 / 排障速查 / 项目层多集）→ `references/` 按需加载工艺文档（含 stage-router 十段路由总纲、concept-anchor 概念三路径、worldbuilding-rules 世界观规则、treatment-audit 分场审计与剧本融合、performance-craft 表演五支柱、review-rubric 审查规则表、novel-adaptation 原著改编）→ `scripts/` 工程脚本（含 task_ledger 任务台账、impact_graph 改稿影响面、estimate_cost 成本估算、measure_ref 对标测量、review_check 审查记录、review_ledger 视觉验收账本、novel_index 原著索引、check_skill 技能自身体检、check_contract 契约核验、migrate_storyboard 分镜迁移、add_toc 目录维护、run_trigger_eval 触发评测）。新作品先运行 `studio.py route`，按用户指定的作品根执行 `prepare`，只建目录，再按清单引导投放。回应后运行 `prepare --materials` 核对并使用返回的 `init` 数组正式建档。短片与带货共用七目录，短剧十一目录，原著索引存放在 `02_项目文档/_novel/index.json`。核对完成 → 十段推进（01 概念 → 02 角色 → 03 世界观〔可选〕→ 04 分场 → 05 剧本融合 → 06 资产 → 07 表演〔可选〕→ 08 分镜提示词〔技法 A 分镜智能体 / 技法 B 宫格直生〕→ 09 出片 → 10 后期发布）→ 门禁串联（`studio.py check`：`check_script` / `validate_storyboard` / `check_refs` / `manifest verify`（含提示词哈希）/ `check_scene_plates` / `lint_prompt`）→ 成片与发布包装。旁路记录：`_tasks.jsonl` 任务台账（成本）、`_impact.json` 依赖图（改稿影响面）、`_reviews/` 审查记录。布局兼容：v2 旧项目（根下 `第X集/{剧本.md,分镜/,成片/}` + `素材/`）由 `studio.py` 的 `detect_layout` 自动判别，不迁移。本工作区（git 仓库）为开发源；发布面=GitHub；使用面=本机技能实体（静态复制，`scripts/sync_entity.py` 一键同步）。另有 `tools/` 20 个生产线沉淀工具（`rv_*` 视频反推 6 个 / `biz_*` 工艺线 13 个 / `fit_table_columns`），不参与技能安装、`SKILL.md` 不引用，入口见 `tools/README.md`。
 
 ## 二、目标
 
@@ -21,7 +21,7 @@
 | 分场与剧本融合 | `references/treatment-audit.md` | 场景数估算、逐场四问、六个审计标签、资产扫描单、密度分流、防注水 |
 | 表演层 | `references/performance-craft.md` | 五支柱、倾听与反应、身体档案、主档案模板、眼神细节、十五种败笔、五分制 |
 | 工作室流程 | `references/studio-workflow.md` | 十段与旧五工位映射、数据契约、改稿回流表、单集推进命令 |
-| 工作室总控 | `scripts/studio.py` | init/status/check/board、双形态（drama/short）、detect_layout 双布局、十段扫盘、当前焦点段、改稿时间提示、门禁串联 |
+| 工作室总控 | `scripts/studio.py` | route/prepare/init/status/check/board/files/archive、双形态（drama/short）、detect_layout 双布局、十段扫盘、当前焦点段、改稿时间提示、门禁串联 |
 | 短视频工艺 | `references/short-video-studio.md` | 时长预算反推、三档节奏、Hook 六分类、追问四失效、发布包四件、脚本小节结构 |
 | 短端口播机检 | `scripts/short_plan.py` | 口播字数区间、单镜≥1.5s、时间轴断档、钩子小节、发布包三件、`--target` 预算反推 |
 | 分镜智能体（08 段技法A） | `references/agent-prompt.md` | 系统提示词、镜号、时长、转场、声音设计、尾帧接力 |
@@ -49,6 +49,7 @@
 | 剧本机检 | `scripts/check_script.py` | 集号一致、模板占位、@引用清单、钩子与收尾、场次编号、台词时长预算 |
 | 多集脚手架 | `scripts/init_project.py` | 多集目录、幂等、扩容 |
 | 拼宫格 | `scripts/make_grid.py` | 拼图、4/6/9/25、Pillow、递归扫描 |
+| 作品文件管理 | `references/project-files.md`、`scripts/studio_intake.py`、`scripts/project_files.py`、`scripts/project_archive.py` | 空目录、素材投放、错投与查重、收件、整项目原位封存、废弃件隔离、校验恢复 |
 | 旧版归档 | `scripts/archive_old_docx.py` | 交付版本管理、_旧版归档、dry-run、selftest |
 | 实体同步 | `scripts/sync_entity.py` | 备份、差异扫描、md5 复核、dry-run、prune |
 | 双根核对 | `scripts/check_double_root.py` | 双根部署、硬链、samefile、补链、fix |

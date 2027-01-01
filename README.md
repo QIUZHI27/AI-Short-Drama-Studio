@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.8.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.9.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
@@ -58,7 +58,7 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 
 工作室会在这里建好空文件夹，再列出[每类素材的实际投放位置](references/project-files.md)。例如短视频的文案放在 `01_资产/脚本资料/`，短剧原著放在 `01_原始素材投放区/原著/`，带货视频的商品照片放在 `01_资产/商品原图/`。只放已有资料，每份放一次，空缺的可以留着。
 
-回复 **“已放好”** 后，工作室会先核对文件，再补问仍缺的必要信息并建档。也可以回复 **“暂无素材”** 或 **“只用已给内容”**。不用自己创建模板或填写内部表格。建档后，项目说明 `brief.md` 里也能找到各类素材的文件夹链接。
+回复 **“已放好”** 后，工作室会核对原件。遇到重复、同名冲突或明显错投，会列出具体路径和处理建议，等你核对后再建档。也可以回复 **“暂无素材”** 或 **“只用已给内容”**。建档后，管理目录的 `brief.md` 列出收件清单、使用范围和投放位置。已有剧本、分镜原件留在投放区，接着做时能看到已收到哪些稿件。空模板不算制作进度。
 
 ## 接着做已有作品
 
@@ -69,6 +69,9 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 | 现在想做什么 | 可直接试的命令 | 会看到什么 |
 |---|---|---|
 | 找散落和重复的文件 | `python scripts/studio.py files "作品目录"` | 只读盘点，列出建议去向、相同内容、需人工核对的文件与阻断冲突 |
+| 暂停整部作品 | `python scripts/studio.py archive "作品目录" --project` | 预览原位封存，保留所有片段、成品、审片入口和原始回执 |
+| 隔离废弃样片 | `python scripts/studio.py archive "作品目录" --file "04_分镜/废弃/未采用.mp4"` | 预览单文件隔离，有引用时保留原位 |
+| 找回归档 | `python scripts/studio.py archive "作品目录" --list` | 看批次号，再按[封存与恢复](references/project-files.md#封存与恢复)逐批核验和恢复 |
 | 只看下一步 | `python scripts/studio.py status "作品目录" --brief` | 推荐动作、原因、文件位置与下一条命令 |
 | 专心修第 2 集 | `python scripts/studio.py check "作品目录" --episode 2 --brief` | 本集稿件和清单的失败位置，也会检查共用素材、连续性和任务回执 |
 | 把进度交给同事 | `python scripts/studio.py board "作品目录" --check` | 按命令输出打开看板。新短片在 `02_项目/.studio/board.html`，新短剧在 `02_项目文档/.studio/board.html`，旧看板沿用原位。即使检查失败也会生成看板 |
@@ -100,7 +103,11 @@ python scripts/studio.py prepare 活动/A --form short --profile commerce --targ
 
 ```bash
 python scripts/studio.py prepare 活动/A --form short --profile commerce --target 15 --materials ready --json
-python scripts/studio.py init 活动/A --from-prepared --form short --profile commerce --target 15
+```
+
+执行返回的完整 `init` 数组。在建档后填写工作稿和商品卡，再运行脚本检查。
+
+```bash
 python scripts/commerce.py check 活动/A --stage script --json
 ```
 

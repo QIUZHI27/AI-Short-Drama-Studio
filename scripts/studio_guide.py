@@ -35,6 +35,14 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
     def rel(path):
         return path.relative_to(root).as_posix()
 
+    originals = ep.get("originals", {})
+    script = rel(unit["script"])
+    assets = rel(paths["assets"])
+    material_hint = "按稿件中的 @名称 放入角色、场景和道具参考图。"
+    if info["layout"] == "v3" and paths["assets"].name in ("01_资产", "05_资产"):
+        material_hint = (f"参考图按用途放入 {assets}/角色、{assets}/场景 或 {assets}/道具，"
+                         f"实拍原片放入 {rel(paths['inbox'])}/实拍视频。已有素材沿用原位。")
+
     if ep["final"]:
         if short and info.get("delivery_required") and not ep.get("delivery"):
             return _step("post", "核对整片候选", f"核对整片和逐段审核。通过后将唯一完整版放入 {rel(paths['final'])}/。",
@@ -48,15 +56,34 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
         return _step("post", "核对片段再剪辑", f"已找到 {ep['segments']} 段视频，先核对缺镜和审核状态，再做接缝。",
                      ep["segment_dir"], "review")
     if ep["storyboard"]:
-        return _step("video", "出片前检查分镜", "已有分镜，先检查引用、提示词和镜头覆盖，确认后再提交生成。",
+        return _step("video", "出片前检查分镜", "已有分镜，先检查引用、提示词和镜头覆盖。"
+                     + (material_hint if needs_assets else "确认后再提交生成。"),
                      Path(ep["storyboard"][0]).as_posix(), "check")
+    if not ep["script"] and "script" in originals:
+        folders = " 和 ".join(f"{originals[k]}/" for k in ("script", "board") if k in originals)
+        return _step("script", "核对原稿并整理工作稿",
+                     f"已收到 {folders} 的资料。核对内容与适用范围，保留原件，工作稿写入 {script}。",
+                     script)
+    unfinished = ep.get("unfinished_boards")
+    if "board" in originals:
+        target = (Path(unfinished[0]).as_posix() if unfinished else
+                  script if short else rel(unit["sbd"] / "sb.json"))
+        return _step("storyboard", "核对已有分镜",
+                     f"原件留在 {originals['board']}/。按镜号核对画面与时长，工作分镜写入 {target}。", target)
+    if unfinished:
+        return _step("storyboard", "核对分镜内容", "分镜文件尚无可识别的镜头正文，检查格式并补齐镜头与提示词。",
+                     Path(unfinished[0]).as_posix(), "check")
     if ep["script"] or ep["acting"] or ep["prompts"] or ep["plates"]:
         if not ep["prompts"] and not ep["plates"] and needs_assets:
-            return _step("assets", "准备引用素材", "按稿件中的 @名称 放入角色、场景和道具参考图。", rel(paths["assets"]))
+            return _step("assets", "准备引用素材", material_hint, assets)
         return _step("storyboard", "补分镜表" if short else "编排分镜",
                      "在脚本中补镜号、时间和画面。" if short else "按已有稿件拆镜，写清动作与引用素材。",
                      rel(unit["script"] if short else unit["sbd"] / "sb.json"))
     if not ep["treatment"] and not short:
+        if "novel" in originals and not info["stages"][0]["done"]:
+            return _step("concept", "核对原著与改编范围",
+                         f"原著保留在 {originals['novel']}/，先核对版本与改编范围，再整理故事梗概。",
+                         rel(paths["story"] / "synopsis.md"))
         if first == "concept":
             brief = project_path(root, "brief.md") if paths["project"].name == "02_项目文档" else paths["project"] / "brief.md"
             return _step(first, "写一句话梗概", f"先在 {rel(brief)} 说明受众和目标，再写主角、目标和阻力。",
@@ -75,11 +102,17 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
     return _step("script", "补本集剧本", "从本集钩子写到收尾，保留场号和 @素材名。", rel(unit["script"]))
 
 
-def _commerce_step(business, paths):
+def _commerce_step(business, paths, ep, needs_assets):
     publish = paths["publish"].name
     if not business.get("script_ready"):
-        return _step("script", "核对商品与脚本证据", "先核实商品和授权，再核对同目录的 plan.json 与镜头绑定。",
-                     "02_项目/commerce/product.json", "check")
+        reason = "先核实商品和授权，再核对同目录的 plan.json 与镜头绑定。"
+        if needs_assets:
+            reason += "商品画面可放在 01_资产/商品原图 或 01_资产/实拍视频。"
+        originals = ep.get("originals", {})
+        if originals:
+            reason += ("原件留在 " + "、".join(originals.values())
+                       + "。按证据整理工作稿 03_脚本/脚本.md 与 04_分镜/sb.json。")
+        return _step("script", "核对商品与脚本证据", reason, "02_项目/commerce/product.json", "check")
     if not business.get("artifact_sha256"):
         return _step("video", "核对成片和剪辑单", "脚本证据已核对，继续核对当前成片、生成回执和实审结果。", "04_分镜/成片", "check")
     if not business.get("ok"):
@@ -110,11 +143,15 @@ def prepare(info, units, paths):
                                "尚未正式建档。按投放清单核对已有文件，暂无素材也可以说明。",
                                ".", "intake")
         else:
-            ep["step"] = (_commerce_step(business, paths) if business else
+            ep["step"] = (_commerce_step(business, paths, ep, needs_assets) if business else
                           episode_step(info, ep, unit, paths, first, needs_assets))
     if episodes:
         priority = {"started": 0, "empty": 1, "final": 2}
-        ep = min(episodes, key=lambda item: (priority[item["state"]], item["num"]))
+        def order(item):
+            supplied = item["state"] == "empty" and any(k in item.get("originals", {}) for k in ("script", "board"))
+            return priority[item["state"]], not supplied, item["num"]
+
+        ep = min(episodes, key=order)
         step = ep["step"]
         info["next"] = None if stages[step["stage"]]["status"] == "done" else stages[step["stage"]]
         info["guide"] = guide(info, ep)

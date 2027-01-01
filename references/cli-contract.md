@@ -156,7 +156,9 @@ elif rc in (0, 1):
 | 脚本 | `--json` | 说明 |
 |---|---|---|
 | `studio.py route` | 默认 | 全程只读。新作品无路径时 `next_step=ask_root` 并给出 `question`。路径明确时 `next_step=prepare` 并给出 `prepare` 数组。已有作品查询按 `read_only=true` 的 `command` 执行。范围有歧义时返回 `action=clarify` 并退出 2 |
-| `studio.py prepare` | 有 | [目录和素材投放](project-files.md)。首次只建目录，核对后返回 `directories`、新增数量 `created` 和 `guide[]`（说明 `label`、绝对路径 `path`、相对路径 `relative`、文件数 `count`）。短剧 `--episodes` 支持 1 至 1000 集，防止集数误输导致创建大量目录。`--materials ready/none/provided` 仅复核，按 `next_step` 继续。只有 `verify_materials` 给出建档参数数组 `init`。退出 0 表示目录核对成功，素材内容、授权和用途另行核对。目录冲突、参数错误退出 2 |
+| `studio.py prepare` | 有 | [目录和素材投放](project-files.md)。首次只建目录，返回 `directories`、新增数量 `created` 和 `guide[]`（`label`、绝对路径 `path`、相对路径 `relative`、文件数 `count`、项目相对路径列表 `files`）。短剧支持 1 至 1000 集。`--materials ready/none/provided` 仅复核。退出 0 表示目录已核对，遇 `resolve_materials` 先处理 `issues` 和 `audit`。只有 `verify_materials` 给出完整 `init` 数组，绑定本次投放和参数。目录冲突、参数错误或建档版本失效退出 2 |
+| `studio.py keys` | 无 | 仅在已建档工程按需补齐四个空占位，不读取或改写已有文件 |
+| `studio.py archive` | 有 | `--project` 原位封存，重复 `--file` 指定废弃件，`--list`、`--verify ID` 只读，`--restore ID` 恢复。变更须带 `--apply`，核对 `applied`、`id`、`state`、`moves`，列表见 `records`。冲突、异常或拒绝执行退出 2。封存后 `status` 含 `archive_id` |
 | `studio.py status` | 有 | 十段或复刻七步，`next` 为生产阶段，`guide` 为接续动作。`--episode N` 设置 `focus_episode`，`--brief --json` 只返回识别字段与 `guide` |
 | `studio.py files` | 有 | [作品文件管理](project-files.md)。默认只读盘点，`--apply` 才按本次检查的 `moves` 归类。`review` 和 `duplicates` 需逐项核对。盘点发现 `conflicts` 时退出 1，整批不移动。不支持的布局或参数错误退出 2 |
 | `studio.py board` | 无 | 默认不运行机检。`--check` 和 `--require-review` 失败也生成看板并退出 1。复刻使用外部审核，前者仅展示进度，后者退出 2 |
