@@ -2,6 +2,22 @@
 
 每条短片使用一个店铺、一款 SKU、一套 9∶16 画面，时长不超过 60 秒。默认中文，报价支持人民币。无需平台登录。任务登记、素材外传授权、审片和对外发布授权彼此独立，所有命令均在本地执行。
 
+## 目录
+
+- [新建时先收素材](#新建时先收素材)
+- [一次准备好什么](#一次准备好什么)
+- [建档和脚本](#建档和脚本)
+- [生成任务和费用](#生成任务和费用)
+- [剪辑、复核和内部发布包](#剪辑复核和内部发布包)
+- [变更与复盘](#变更与复盘)
+
+## 新建时先收素材
+
+1. 从技能根只读运行 `python scripts/studio.py route "用户原话"`。缺路径时先只请用户指定本条作品的根文件夹（技能目录外的新路径或空目录）。多版先请用户指定基准片 A 的作品根，不能擅自在所给路径下再套一层 `A/`。路径已给或上下文已明确时不重复问，直接用原话加 `--root "作品目录"` 路由。已有工程按下方接续或启用，复刻仍走七步流程。
+2. 新作品执行路由返回的 `prepare` 参数数组。例如用户指定了 `活动/A` 和 15 秒时，运行 `python scripts/studio.py prepare 活动/A --form short --profile commerce --target 15 --json`。只建空文件夹，核对创建结果后再按 `guide` 给出实际投放路径，详见[作品文件管理](project-files.md)。
+3. 请用户将原件按用途放入 `01_资产/` 下的子目录。商品图放 `商品原图/`，演示或直播原片放 `实拍视频/`，参数页和检测材料放 `规格证明/`，价格及活动截图放 `报价凭证/`，使用许可放 `授权凭证/`，录音和配乐放 `音频/`，样片放 `风格参考/`，已有文案和需求放 `脚本资料/`。同一份资料只放一次。
+4. 提示用户“放好后回复‘已放好’，也可以说‘暂无素材’或指定只用已给的内容。”收到回应后，工作室分别加 `--materials ready`、`--materials none` 或 `--materials provided` 重跑 `prepare`，核对各类数量和实际文件，按下表只补问必要且仍缺的信息，如 SKU、时长。再按返回的 `init` 参数数组建档。工作室根据原件整理内部表格，用户无需填写 JSON。
+
 ## 一次准备好什么
 
 | 资料 | 最少要知道什么 | 不足时的交付 |
@@ -15,18 +31,21 @@
 
 ## 建档和脚本
 
-从技能根运行，以下以技能目录之外的 `活动/A` 为作品根，单条可用任意作品名。新工程与旧工程启用二选一。
+以下以用户指定的 `活动/A` 为作品根，单条可用任意作品名。只有完成上述投放引导和核对的新工程才执行建档命令。
 
 ```text
-python scripts/studio.py init 活动/A --form short --profile commerce --target 15
+python scripts/studio.py init 活动/A --from-prepared --form short --profile commerce --target 15
+```
+
+已有带货工程按进度接续。已有普通竖屏短片先执行 `python scripts/commerce.py enable 活动/A --dry-run --json`，确认转入带货模式后改为 `--apply`。仅支持 schema 3 的独立目录单条工程，先将原 studio.json 备份到 `02_项目/history/`，已有脚本和资料保留。旧布局可继续走原流程，启用前另按工作室迁移说明操作。回退应恢复整份工程备份，并保留当前证据与台账副本。不能单删 profile 规避校验。
+
+工作室按[商品与脚本样例](commerce-script.md)填写 `02_项目/commerce/` 的 product.json、plan.json 和按需建立的 offer.json。直接引用已投放的原件，根据实际文件获取摘要，例如 `Get-FileHash -Algorithm SHA256 -LiteralPath '活动/A/01_资产/商品原图/front.png'`，将十六进制结果转成小写。脚本在 `03_脚本/脚本.md`，画面稿在 `04_分镜/sb.json`，镜号须逐一对应。整理后运行检查。
+
+```text
 python scripts/commerce.py check 活动/A --stage script --json
 python scripts/studio.py status 活动/A --json
 python scripts/studio.py board 活动/A
 ```
-
-已有普通竖屏短片先执行 `python scripts/commerce.py enable 活动/A --dry-run --json`，确认转入带货模式后改为 `--apply`。仅支持 schema 3 的独立目录单条工程，先将原 studio.json 备份到 `02_项目/history/`，已有脚本和资料保留。旧布局可继续走原流程，启用前另按工作室迁移说明操作。回退应恢复整份工程备份，并保留当前证据与台账副本。不能单删 profile 规避校验。
-
-按[商品与脚本样例](commerce-script.md)填写 `02_项目/commerce/` 的 product.json、plan.json 和按需建立的 offer.json。把原件放在 `01_资产/`，根据实际文件获取摘要，例如 `Get-FileHash -Algorithm SHA256 -LiteralPath '活动/A/01_资产/front.png'`，将十六进制结果转成小写。脚本在 `03_脚本/脚本.md`，画面稿在 `04_分镜/sb.json`，镜号须逐一对应。
 
 `script` 阶段只查稿件与证据，失败时看 findings 和可判断的 missing，成功时可交脚本、画面稿、evidence 证据表、packaging 四项包装及待补音画。若只写稿，到此停止。实际画面、口播能否支持声明仍由人判断。
 
@@ -50,7 +69,7 @@ python scripts/studio.py board 活动/A
 {
   "model":"seedance-2.5","model_version":"2.5","provider":"jimeng","seed":3,
   "frames":120,"fps":24,"width":720,"height":1280,"prompt":"蓝色杯身保持正面，左窗柔光。",
-  "references":[{"role":"prop","path":"01_资产/front.png"}]
+  "references":[{"role":"prop","path":"01_资产/商品原图/front.png"}]
 }
 ```
 

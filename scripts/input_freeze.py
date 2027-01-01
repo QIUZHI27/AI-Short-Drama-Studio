@@ -15,9 +15,10 @@
   python scripts/input_freeze.py freeze <分镜目录>            # 按账本+资产目录冻结
   python scripts/input_freeze.py check  <分镜目录>            # 校验当前资产是否与冻结一致
   python scripts/input_freeze.py status <分镜目录>            # 只看有没有冻结记录
-  python scripts/input_freeze.py selftest
+  python scripts/input_freeze.py --selftest
 
 冻结文件：<分镜目录>/_inputs.json
+新版工程变更前将旧记录放入管理目录的 history/快照/，按原分镜相对路径隔离。
   {
     "schema": 1, "frozen_at": "...",
     "assets": { "05_资产/角色/A_四视图.jpg": "<sha256>", ... },
@@ -29,6 +30,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -36,9 +38,11 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .state_io import write_json
+    from .archive_history import backup_file
+    from .state_io import shot_project, write_json
 else:
-    from state_io import write_json
+    from archive_history import backup_file
+    from state_io import shot_project, write_json
 
 LEDGER_NAME = "_ledger.json"
 FREEZE_NAME = "_inputs.json"
@@ -58,11 +62,12 @@ def sha256_file(p: Path):
 
 
 def project_root(shots: Path):
-    """分镜目录 → 项目根。07_分镜/ → 上一级；07_分镜/第1集/ → 上两级。"""
-    if shots.name.startswith("第") and shots.parent.name == "07_分镜":
+    """分集目录在分镜下，旧 v2 的分镜目录在分集下。"""
+    if re.fullmatch(r"第\d+集", shots.name) and shots.parent.name in ("07_分镜", "05_分镜", "分镜", "05_shots"):
         return shots.parent.parent
-    if shots.name == "07_分镜":
-        return shots.parent
+    if (shots.name == "分镜" and re.fullmatch(r"第\d+集", shots.parent.name)
+            and (shots.parent.parent / "素材").is_dir()):
+        return shots.parent.parent
     return shots.parent
 
 
@@ -126,6 +131,30 @@ def build_freeze(shots: Path):
             "assets": assets, "shots": per_shot}, None
 
 
+def _save(shots: Path, data):
+    project = shot_project(shots)
+    fp = shots / FREEZE_NAME
+    if fp.is_symlink():
+        raise ValueError("冻结记录不能是链接")
+    if fp.is_file():
+        try:
+            old = json.loads(fp.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            old = None  # 旧记录无法解析时仍须保留原始文件。
+        if isinstance(old, dict) and {**old, "frozen_at": data["frozen_at"]} == data:
+            print(f"冻结内容未变，沿用 {fp}")
+            return
+        if project:
+            bak = backup_file(project[0], fp)
+        else:
+            # 旧版或独立分镜没有明确的管理区，不向上级新建其他工程的目录。
+            bak = shots / f"{FREEZE_NAME}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
+            with fp.open("rb") as source, bak.open("xb") as target:
+                shutil.copyfileobj(source, target)
+        print(f"已有冻结记录，旧版备份为 {bak}")
+    write_json(fp, data)
+
+
 def cmd_freeze(shots: Path):
     data, err = build_freeze(shots)
     if err:
@@ -138,14 +167,12 @@ def cmd_freeze(shots: Path):
             print(f"   {m}")
         print("（冻结必须在资产齐备后进行，否则冻结的是「空引用」）")
         return 2
-    fp = shots / FREEZE_NAME
-    if fp.is_file():
-        # 已冻结：覆盖前备份
-        bak = shots / f"{FREEZE_NAME}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-        shutil.copy2(fp, bak)
-        print(f"已有冻结记录，旧版备份为 {bak.name}")
-    write_json(fp, data)
-    print(f"已冻结 {len(data['assets'])} 项资产、{len(data['shots'])} 个镜头 → {fp.name}")
+    try:
+        _save(shots, data)
+    except (OSError, ValueError) as e:
+        print(f"无法保存冻结记录：{e}")
+        return 2
+    print(f"已冻结 {len(data['assets'])} 项资产、{len(data['shots'])} 个镜头 → {FREEZE_NAME}")
     for rel, sha in data["assets"].items():
         print(f"   {sha[:12]}…  {rel}")
     return 0
@@ -156,7 +183,7 @@ def cmd_check(shots: Path):
     if not fp.is_file():
         print(f"拒绝校验：无冻结记录（{FREEZE_NAME}）。先跑 freeze。")
         return 3
-    frozen = json.loads(fp.read_text(encoding="utf-8"))
+    frozen = json.loads(fp.read_text(encoding="utf-8-sig"))
     root = project_root(shots)
     changed, missing, added = [], [], []
 
@@ -197,7 +224,7 @@ def cmd_status(shots: Path):
     if not fp.is_file():
         print("未冻结")
         return 3
-    d = json.loads(fp.read_text(encoding="utf-8"))
+    d = json.loads(fp.read_text(encoding="utf-8-sig"))
     print(f"冻结于 {d.get('frozen_at')}")
     print(f"资产 {len(d.get('assets') or {})} 项 · 镜头 {len(d.get('shots') or {})} 个")
     return 0

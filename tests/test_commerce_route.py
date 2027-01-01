@@ -43,7 +43,7 @@ class CommerceRouteTests(unittest.TestCase):
                 plan = studio.route_request(query, self.root)
                 self.assertEqual(plan["profile"], "commerce")
                 self.assertEqual(plan["stage"], "script")
-                self.assertEqual(plan["init_if_requested"][-6:],
+                self.assertEqual(plan["prepare"][-6:],
                                  ["--form", "short", "--target", "15.0", "--profile", "commerce"])
                 self.assertFalse(self.root.exists())
 
@@ -67,6 +67,17 @@ class CommerceRouteTests(unittest.TestCase):
         plan = studio.route_request("做带货视频", self.root)
         self.assertIn("before_init", plan)
         self.assertNotIn("init_if_requested", plan)
+
+    def test_campaign_uses_only_the_explicit_base_directory(self):
+        query = "给水杯做两版15秒带货视频"
+        for root in (None, self.root / "基准片"):
+            plan = studio.route_request(query, root)
+            self.assertEqual(plan["next_step"], "ask_root")
+            self.assertIn("活动名/A", plan["question"])
+            self.assertNotIn("prepare", plan)
+        plan = studio.route_request(query, self.root / "A")
+        self.assertEqual(Path(plan["prepare"][3]), self.root / "A")
+        self.assertFalse((self.root / "A").exists())
 
     def test_distinguish_standard_short_drama_and_remake(self):
         for query, form in (

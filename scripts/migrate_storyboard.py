@@ -23,7 +23,7 @@
 
   python scripts/migrate_storyboard.py --selftest
 
-安全：--apply 前自动把原文件复制为 <原名>.bak-<时间戳>；干跑默认。
+安全：--apply 前备份。标准工程按相对路径放入项目 history/快照/，独立文件沿用同目录。
 退出码：0 成功（或无需迁移）/ 1 方案有问题 / 2 用法或文件错误
 """
 import argparse
@@ -33,6 +33,13 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+
+if __package__:
+    from .archive_history import backup_file
+    from .state_io import shot_project, write_json
+else:
+    from archive_history import backup_file
+    from state_io import shot_project, write_json
 
 SCRIPT_SCENE_RE = re.compile(r"(?m)^#{1,4}\s*场景\s*(\d+)")
 SEG_RE = re.compile(r"^\s*(S\d+)\s*:\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
@@ -119,17 +126,23 @@ def validate_plan(shots, scenes, segments):
 def apply_plan(sb_path, shots, plan, backup=True):
     """写回 scene_id。返回备份路径（未备份时为 None）。"""
     p = Path(sb_path)
+    data = _read_json(p)
     bak = None
     if backup:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        bak = p.with_name(f"{p.name}.bak-{stamp}")
-        shutil.copy2(p, bak)
+        project = shot_project(p.parent)
+        if project:
+            bak = backup_file(project[0], p)
+        else:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            bak = p.with_name(f"{p.name}.bak-{stamp}")
+            with p.open("rb") as source, bak.open("xb") as target:
+                shutil.copyfileobj(source, target)
+            shutil.copystat(p, bak)
     for i, shot in enumerate(shots, 1):
         if i in plan and isinstance(shot, dict):
             shot["scene_id"] = plan[i]
-    data = _read_json(p)
     data["shots"] = shots
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json(p, data)
     return bak
 
 
@@ -257,7 +270,11 @@ def main():
         print("干跑结束（未写盘）。加 --apply 执行。")
         return 0
 
-    bak = apply_plan(sb, shots, plan, backup=not args.no_backup)
+    try:
+        bak = apply_plan(sb, shots, plan, backup=not args.no_backup)
+    except (ValueError, OSError) as exc:
+        print(f"备份或写盘失败，请先核对原件。{exc}", file=sys.stderr)
+        return 2
     print(f"已写盘：{sb}")
     if bak:
         print(f"原文件已备份：{bak}")

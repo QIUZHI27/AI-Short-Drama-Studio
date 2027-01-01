@@ -13,19 +13,24 @@
 
 ## 建档与检查
 
-从工作室技能根运行。以下用 A 表示目标作品目录，真实建档时换成技能目录之外的实际路径。
+从工作室技能根运行。以下用 A 表示用户指定的作品根目录。新工程先按[单品带货流程](commerce-video.md)用原话执行 `route`。缺路径时只请用户指定技能目录外的新路径或空目录。路径明确后用原话加 `--root` 路由，执行返回的 `prepare`，核对空目录建好后按 `guide` 给出实际投放路径。收到用户回应后由工作室按[作品文件管理](project-files.md)带 `--materials` 重跑 `prepare`，核对文件，补齐必要的 SKU、时长等信息，再按返回的命令建档。以下以 6 秒为例。
 
 ```text
-python scripts/studio.py init A --form short --profile commerce --target 6
+python scripts/studio.py init A --from-prepared --form short --profile commerce --target 6
+```
+
+已有带货工程按进度接续。已有独立目录的普通竖屏短片先用 `python scripts/commerce.py enable A --dry-run --json` 预览，确认启用后将 `--dry-run` 换为 `--apply`。工作室根据实际资料整理商品卡、镜头计划、脚本和画面稿，用户无需填写内部表格。空模板无法通过检查，补齐后运行以下两项检查。
+
+```text
 python scripts/commerce.py check A --stage script --json
 python scripts/studio.py check A --json
 ```
 
-第一条命令新建七目录工程。已有独立目录的短片先用 `python scripts/commerce.py enable A` 预览，明确升级后加 `--apply`。空模板故意不能通过。补齐商品卡、镜头计划、脚本和画面稿后再执行两项检查。单独的 `--stage script` 只验资料与文字，不能代表实拍、渲染或批准完成。
+单独的 `--stage script` 只验资料与文字，不能代表实拍、渲染或批准完成。
 
 ## 商品与证据
 
-业务 JSON 放在 `02_项目/commerce/`，均使用 UTF-8、唯一键及整数 `schema_version=1`。原件放 `01_资产/`，用相对工程根目录的路径和正斜线。图片在整个资产库中必须有唯一文件主名。同款多视角分开命名。下例用空摘要和未核状态展示填法，替换为真实证据后才可使用。
+业务 JSON 放在 `02_项目/commerce/`，均使用 UTF-8、唯一键及整数 `schema_version=1`。直接引用 `01_资产/` 分类子目录中的原件，用相对工程根目录的路径和正斜线。图片在整个资产库中必须有唯一文件主名。同款多视角分开命名。下例用空摘要和未核状态展示填法，替换为真实证据后才可使用。
 
 ```json
 {
@@ -34,8 +39,8 @@ python scripts/studio.py check A --json
   "platform": "抖音", "market": "CN", "url": "https://example.org/CUP/BLUE-500",
   "color": "蓝色", "quantity": 1, "spec": "500 mL",
   "assets": [
-    {"asset_id":"front","role":"image","path":"01_资产/front.png","sku_id":"BLUE-500","sha256":"","rights":"","rights_until":""},
-    {"asset_id":"spec","role":"document","path":"01_资产/spec.txt","sku_id":"BLUE-500","sha256":"","rights":"","rights_until":""}
+    {"asset_id":"front","role":"image","path":"01_资产/商品原图/front.png","sku_id":"BLUE-500","sha256":"","rights":"","rights_until":""},
+    {"asset_id":"spec","role":"document","path":"01_资产/规格证明/spec.txt","sku_id":"BLUE-500","sha256":"","rights":"","rights_until":""}
   ],
   "claims": [
     {"claim_id":"C1","kind":"appearance","text":"蓝色杯身","phrases":["先看蓝色杯身","蓝色杯子","#蓝色水杯","喜欢蓝色吗？"],"asset_id":"front","locator":"杯身正面","verified":false},
@@ -45,7 +50,7 @@ python scripts/studio.py check A --json
 ```
 
 - `product.json` 锁定店铺、商品、市场、平台和完整 SKU。用真实 HTTPS 商品链接，勿填令牌、私有签名地址或只有价格区间的页面。数量为正整数。商品后台、页面选项、实物标签须人工对齐。
-- 每个 `asset_id` 对应一个非空独立文件，拒绝越界、链接和重复引用同一路径。用 `Get-FileHash -Algorithm SHA256 -LiteralPath 'A/01_资产/front.png'` 获取文件摘要，填入 64 位小写十六进制。`rights` 写授权范围及凭证编号，`rights_until` 用带时区的时间，例如 `2027-03-01T00:00:00+08:00`。到期瞬间即不可用。所有声明的素材都要覆盖计划展示窗口。
+- 每个 `asset_id` 对应一个非空独立文件，拒绝越界、链接和重复引用同一路径。用 `Get-FileHash -Algorithm SHA256 -LiteralPath 'A/01_资产/商品原图/front.png'` 获取文件摘要，填入 64 位小写十六进制。`rights` 写授权范围及凭证编号，`rights_until` 用带时区的时间，例如 `2027-03-01T00:00:00+08:00`。到期瞬间即不可用。所有声明的素材都要覆盖计划展示窗口。
 - 原图 `image` 可支持外观。实拍 `capture` 支持操作过程。说明书或检测报告用 `document`，配音用 `audio`，报价快照用 `offer`，风格参照用 `style`。后三种不可作为商品性能证据。不能用静图证明操作、保温或防水。
 - 每个 `claim_id` 写一条已核事实。`kind` 可选 `appearance`、`spec`、`operation`、`performance` 或普通 `fact`。`locator` 指明页、行、实拍帧或图片区域。核对后把 `verified` 设为布尔 `true`。`phrases` 存放这项事实可用的完整表达，包括问句、引导语和备选开场。每条表达都要逐句审核。与事实无关的引导语只放在相关商品条目，勿借此加入未证实的功能。
 

@@ -4,7 +4,7 @@
 用途：把 SKILL.md 的「估算 → 确认 → 记账」三步里的记账变成可查的文件。
 跨会话后仍能对账：这批花了多少、失败重抽浪费多少、哪些镜还没回执。
 
-数据文件：短视频 <项目>/02_项目/_tasks.jsonl，其他布局沿用 <项目>/_tasks.jsonl，一行一个事件，追加写不覆盖（事件溯源，不是状态快照）。
+数据文件：短视频 02_项目/_tasks.jsonl，短剧 02_项目文档/_tasks.jsonl，兼容根目录旧账本。一行一个事件，追加写不覆盖。
 
 用法：
   python scripts/task_ledger.py submit <项目> --unit 第1集 --shot 组01 --prompt-sha a1b2c3d4e5f6 --model seedance-2.5 [--est-credits 130] [--force]

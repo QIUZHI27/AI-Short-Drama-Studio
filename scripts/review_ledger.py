@@ -27,7 +27,7 @@
   # 定稿门禁：有未审阅的镜头则 exit 1，不生成任何东西
   python scripts/review_ledger.py gate <项目目录> [--json]
 
-短视频数据落 02_项目/_review_ledger.jsonl，兼容原根目录账本（追加写，不覆盖历史）。
+短视频与短剧的 _review_ledger.jsonl 分别放在 02_项目、02_项目文档，兼容根目录旧账本（追加写，不覆盖历史）。
 
 退出码：
   0  通过

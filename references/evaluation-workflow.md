@@ -30,7 +30,7 @@ python scripts/studio.py check 作品 --jobs 4 --json
 
 同路径、同长度和同修改时间也要重算相关内容指纹。规则、依赖脚本、解释器或检查参数变化会令相应缓存失效。`cache.hits` 是复用数，`misses` 是重新执行的可缓存项数，`bypassed` 是始终实查的项数。清单、生成输入、实片、时长预算等动态检查保持实查。无法原样恢复的告警、失败和超时不入缓存。
 
-新短片用 `02_项目/.studio/check-cache.json`，其余布局用 `.studio/check-cache.json`。缓存只保存摘要和数值，损坏或写入失败时不影响本次检查结论。它不提供身份验证，禁止把别人提供的缓存当成审片证据。
+增量缓存与制作看板共用 `.studio/`。新短剧使用 `02_项目文档/.studio/check-cache.json`，新短片使用 `02_项目/.studio/check-cache.json`，根目录已有 `.studio/` 的旧工程沿用原位。缓存只保存摘要和数值，损坏或写入失败时不影响本次检查结论。它不提供身份验证，禁止把别人提供的缓存当成审片证据。
 
 ## 模型预检
 
@@ -81,7 +81,7 @@ if ($LASTEXITCODE -ne 0 -or !$pair.page) { throw '盲评建档失败' }
 $pair.page
 ```
 
-打开命令返回的页面。新短视频位于 `02_项目/_eval/blind/public/<编号>/index.html`，短剧和已有根部评估的旧工程位于 `_eval/blind/public/<编号>/index.html`。新旧稿分配到 A、B 两侧，尽量平衡整个项目中的位置。复用未投的同一组会保留原排序和原页面。新页面默认并排，窄屏可点“上下排列”。
+打开命令返回的页面。新短剧从 `02_项目文档/`、新短片从 `02_项目/` 进入 `_eval/blind/public/<编号>/index.html`。旧工程已有根级 `_eval/` 时沿用原位。对照页里的匿名片段要保留，盲评会校验它们与原片的指纹。新旧稿分配到 A、B 两侧，尽量平衡整个项目中的位置。复用未投的同一组会保留原排序和原页面。新页面默认并排，窄屏可点“上下排列”。
 
 1. 点“同时播放”看身份与动作，拖共同进度条可暂停两版并定位同一时刻。切慢速核对持物、视线、机位和切点。同步播放到较短片段末尾停止，较长片段可单独播放。默认静音，选“只听 A”或“只听 B”核对口型。
 2. 选择 `A`、`B`、`tie`（平局）或 `both_bad`（都差），点“复制参数”。浏览器不允许自动复制时，手动复制已选中的文字。改选后须重新复制。页面不自动投票。
@@ -118,14 +118,14 @@ python scripts/prompt_eval.py calibrate 作品 --holdout-unit 第2集 --json
 ```bash
 python scripts/prompt_eval.py catalog --symptom F19
 python scripts/generation_trace.py show 作品 --unit 第1集 --shot S01 --attempt 1 --use-feedback
-python scripts/generation_trace.py preview 作品 --input-spec _inputs/第二版.json --symptom F19 --use-feedback --json
+python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_inputs/第1集/第二版.json --symptom F19 --use-feedback --json
 ```
 
 **在重试时登记。** 下例假定第 1 次已追踪、有成功回执且正式审片确认 F19。保持提供方、模型、版本、模式、种子、负面词、参数和参考输入不变。先完成必要的生成授权，实际提交时登记本次方法。下列命令只在作品内记账，不发起生成。若为真实项目，把积分、产物、可用秒数和结论换成实测值。
 
 ```bash
-python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec _inputs/第二版.json --strategy F19.contact
-python scripts/task_ledger.py result 作品 --unit 第1集 --shot S01 --attempt 2 --status success --actual-credits 7 --artifact 片段/S01-2.mp4
+python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec 02_项目文档/_inputs/第1集/第二版.json --strategy F19.contact
+python scripts/task_ledger.py result 作品 --unit 第1集 --shot S01 --attempt 2 --status success --actual-credits 7 --artifact 07_分镜/第1集/视频段/S01_v002.mp4
 python scripts/review_ledger.py mark 作品 --shot 第1集/S01 --attempt 2 --verdict pass --checked F19 --usable-seconds 4
 python scripts/prompt_eval.py strategies 作品 --json
 ```
@@ -136,7 +136,7 @@ python scripts/prompt_eval.py strategies 作品 --json
 
 ```bash
 python scripts/prompt_eval.py strategies 作品 --holdout-unit 第2集 --json
-python scripts/generation_trace.py preview 作品 --input-spec _inputs/第三版.json --symptom F19 --use-feedback --holdout-unit 第2集 --json
+python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_inputs/第1集/第三版.json --symptom F19 --use-feedback --holdout-unit 第2集 --json
 ```
 
 | 看哪里 | 怎么判断 |

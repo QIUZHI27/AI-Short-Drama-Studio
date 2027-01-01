@@ -85,25 +85,46 @@ def short_master(root: Path):
     return first
 
 
-def project_path(root: Path, name: str) -> Path:
-    """只解析项目级文件，不创建目录。兼容旧位置，防止同一项目拆出两套账。"""
+PROJECT_FOLDERS = {"short": "02_项目", "drama": "02_项目文档"}
+PROJECT_RECORDS = {"studio.json", "_tasks.jsonl", "_review_ledger.jsonl", "_continuity.json", "_impact.json"}
+
+
+def project_folder(root: Path) -> Path | None:
+    """定位新版管理目录。目录残缺时也要找到原账本，不因旧归档误建的空壳切换形态。"""
     root = Path(root)
-    folder = root / "02_项目"
-    old, new = root / name, folder / name
-    if not folder.is_dir():
+    folders = []
+    for name in PROJECT_FOLDERS.values():
+        folder = root / name
+        if not os.path.lexists(folder):
+            continue
+        if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)() or not folder.is_dir():
+            raise ValueError(f"{name} 必须是普通目录，不能是链接目录")
+        folders.append(folder)
+    if len(folders) == 2:
+        if ((root / "03_脚本").is_dir() and (root / "04_分镜").is_dir()
+                and all(p.name == "history" for p in folders[1].iterdir())):
+            return folders[0]
+        raise ValueError("同时存在 02_项目 和 02_项目文档，请先核对作品目录")
+    return folders[0] if folders else None
+
+
+def single_location(root: Path, preferred: Path) -> Path:
+    """兼容根目录旧件。两处都有时，即使字节完全相同也不替用户选版本。"""
+    old = root / preferred.name
+    if old != preferred and os.path.lexists(old):
+        if os.path.lexists(preferred):
+            raise ValueError(f"根目录与 {preferred.parent.name} 均有 {preferred.name}，请先核对并归并")
         return old
-    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
-        raise ValueError("短视频 02_项目 不能是链接目录")
-    # 工程目录可能暂缺，已有记录仍须命中，不能因缺一层脚本或分镜而新开一本账。
-    classified = ((root / "03_脚本").is_dir() and (root / "04_分镜").is_dir()
-                  or os.path.lexists(folder / "studio.json") or os.path.lexists(new))
-    if not classified:
-        return old
-    if os.path.lexists(old):
-        if os.path.lexists(new):
-            raise ValueError(f"根目录与 02_项目 均有 {name}，请先核对并归并")
-        return old
-    return new
+    return preferred
+
+
+def project_path(root: Path, name: str) -> Path:
+    """项目级状态与锁的读取、写入共用同一位置。旧版无管理目录时仍使用根目录。"""
+    root = Path(root)
+    path = single_location(root, (project_folder(root) or root) / name)
+    if name == "studio.json" and os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
+        raise ValueError(f"studio.json 必须是项目内的普通文件：{path}")
+    return path
 
 
 def commerce_project(root: Path):
@@ -188,7 +209,8 @@ def write_json(path: Path, data, *, indent=2):
 
 # 默认项目扫描只包含当前创作输入。显式传单文件时仍由各命令自行处理。
 EXCLUDED_DIRS = {".git", ".studio", ".tmp", "__pycache__", "_novel", "_refs", "_eval",
-                 "_reviews", "_inputs", "history", "废弃"}
+                 "_reviews", "_inputs", "history", "废弃", "审核", "_旧版归档", "_pruned",
+                 "备份", "归档", "历史", "_archive", ".cache", "_cleanup_held"}
 
 
 def source_files(root: Path, extensions):
@@ -197,10 +219,11 @@ def source_files(root: Path, extensions):
         raise exc
 
     for folder, dirs, files in os.walk(root, onerror=fail):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS
-                         and not d.casefold().endswith("云端ai key"))
+        dirs[:] = sorted(d for d in dirs if d.casefold() not in EXCLUDED_DIRS
+                         and not d.casefold().endswith("云端ai key")
+                         and not getattr(Path(folder) / d, "is_junction", lambda: False)())
         for name in sorted(files):
-            if name.lower().endswith(extensions):
+            if name.lower().endswith(extensions) and not (Path(folder) / name).is_symlink():
                 yield Path(folder) / name
 
 
@@ -245,3 +268,31 @@ def read_jsonl(path: Path, valid, consume=list, *, on_decode_error=None):
     with stream:
         result = consume(rows(stream))
     return result, bad
+
+
+def shot_project(shots_dir: Path) -> tuple[Path, Path] | None:
+    """定位新版工程的分镜目录。孤立的同名目录、旧布局仍就地处理。"""
+    shots = Path(os.path.abspath(shots_dir))
+    if shots.name == "04_分镜":
+        root, form = shots.parent, "short"
+    elif (shots.parent.name == "07_分镜" and shots.name.startswith("第")
+          and shots.name.endswith("集") and shots.name[1:-1].isdecimal()):
+        root, form = shots.parent.parent, "drama"
+    else:
+        return None
+    if project_folder(root) != root / PROJECT_FOLDERS[form]:
+        return None
+    if shots.resolve() != root.resolve() / shots.relative_to(root):
+        raise ValueError(f"分镜目录不能是链接：{shots}")
+    return root, shots
+
+
+def shot_review_dir(shots_dir: Path) -> Path | None:
+    """只解析，门日志统计或 QA 的 JSON 查询不会创建目录。"""
+    project = shot_project(shots_dir)
+    if not project:
+        return None
+    review = project[1] / "审核"
+    if review.is_symlink() or getattr(review, "is_junction", lambda: False)():
+        raise ValueError(f"审核目录不能是链接：{review}")
+    return review

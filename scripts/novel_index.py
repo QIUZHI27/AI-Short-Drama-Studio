@@ -6,10 +6,10 @@
   - 不做：改编价值判断、题材爽点、钩子设计、剧本生成——这些用 onlyshot-drama 技能。
   代码里用创作词黑名单锁住这条边界（见 CREATIVE_WORDS 与 selftest 第 6 项）。
 
-数据文件：<项目>/_novel/index.json
+数据文件：作品管理目录下的 _novel/index.json，已有根目录索引沿用原位。
 
 用法：
-  python scripts/novel_index.py index <原著txt> [--out _novel/index.json] [--chapters 1-5]
+  python scripts/novel_index.py index <原著txt> [--root <作品目录> | --out <索引文件>] [--chapters 1-5]
   python scripts/novel_index.py candidates <项目> --episodes 24 [--json]
   python scripts/novel_index.py selftest
 
@@ -28,9 +28,9 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .state_io import write_json
+    from .state_io import project_path, write_json
 else:
-    from state_io import write_json
+    from state_io import project_path, write_json
 
 NOVEL_DIR = "_novel"
 INDEX_NAME = "index.json"
@@ -174,8 +174,17 @@ def build_index(novel: Path, chapter_range=None):
     }
 
 
+def index_path(root: Path):
+    """与 studio init --novel 共用工程布局，独立文本沿用相邻 _novel/。"""
+    folder = project_path(root, NOVEL_DIR)
+    p = folder / INDEX_NAME
+    if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)() or p.is_symlink():
+        raise ValueError("原著索引目录和文件不能是链接")
+    return p
+
+
 def load_index(root: Path):
-    p = root / NOVEL_DIR / INDEX_NAME
+    p = index_path(root)
     if not p.is_file():
         return None
     try:
@@ -235,13 +244,18 @@ def cmd_index(args):
             print(f"--chapters 格式应为 起-止，如 1-5（收到 {args.chapters}）")
             return 2
     try:
+        root = Path(args.root) if getattr(args, "root", None) else novel.parent
+        if not root.is_dir():
+            raise ValueError(f"目录不存在：{root}")
+        out = Path(args.out) if args.out else index_path(root)
+        if out.resolve() == novel.resolve():
+            raise ValueError("索引不能覆盖原著")
         data = build_index(novel, rng)
-    except (FileNotFoundError, ValueError, OSError) as e:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write_json(out, data)
+    except (ValueError, OSError) as e:
         print(str(e))
         return 2
-    out = Path(args.out) if args.out else (Path(novel).parent / NOVEL_DIR / INDEX_NAME)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    write_json(out, data)
     print(f"已建原著索引：{out}")
     print(f"  {data['source']} · {data['chars']} 字 · {data['encoding']} · "
           f"{data['chapter_count']} 章 · 已分析 {data['read_range']}")
@@ -260,9 +274,12 @@ def cmd_index(args):
 
 def cmd_candidates(args):
     root = Path(args.root)
-    index = load_index(root)
-    if index is None:
-        print(f"未找到原著索引：{root / NOVEL_DIR / INDEX_NAME}（先跑 index）")
+    try:
+        index = load_index(root)
+        if index is None:
+            raise ValueError(f"未找到原著索引：{index_path(root)}（先跑 index 原著.txt --root \"{root}\"）")
+    except (ValueError, OSError) as e:
+        print(str(e))
         return 2
     res = episode_candidates(index, args.episodes)
     try:
@@ -387,7 +404,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd")
     p1 = sub.add_parser("index", help="建结构索引")
     p1.add_argument("novel", help="原著 txt")
-    p1.add_argument("--out", default="", help="输出路径，默认 <原著目录>/_novel/index.json")
+    target = p1.add_mutually_exclusive_group()
+    target.add_argument("--root", help="作品根目录，与 studio init --novel 同址。省略时以原著所在目录为根")
+    target.add_argument("--out", default="", help="指定索引文件路径")
     p1.add_argument("--chapters", default="", help="只分析某区间，如 1-5")
     p2 = sub.add_parser("candidates", help="分集章节区间建议")
     p2.add_argument("root", help="项目目录")

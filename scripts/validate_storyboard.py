@@ -20,8 +20,8 @@
 C8/C9/C10 为告警级经验检查：词表为单例实测经验，命中不等于必错，
 按提示改写措辞或忽略即可。
 
-门失败统计：每次校验默认把结果追加到目标文件同目录的 `.gate-log.jsonl`
-（`--no-log` 关闭；`--stats` 汇总「哪道检查最常响」；`--log-file` 指定路径；写不进去静默跳过；
+门失败统计：新版工程写入分镜的 `审核/.gate-log.jsonl`，原位已有日志或独立文件沿用同目录。
+（`--no-log` 关闭；`--stats` 汇总「哪道检查最常响」；`--log-file` 指定路径；写不进去提示后跳过；
 超过上限自动轮转，保留最近一半记录）。
 
 用法:
@@ -41,10 +41,10 @@ from pathlib import Path
 
 if __package__:
     from . import lint_prompt
-    from .state_io import append_jsonl, atomic_writer, write_lock
+    from .state_io import append_jsonl, atomic_writer, shot_review_dir, write_lock
 else:
     import lint_prompt
-    from state_io import append_jsonl, atomic_writer, write_lock
+    from state_io import append_jsonl, atomic_writer, shot_review_dir, write_lock
 
 FORBIDDEN = ["A scene showing", "There is a", "in corner"]
 # 排除词组：组内任一命中即通过（中英兼容）
@@ -264,6 +264,23 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
     return errors, warnings, hits
 
 
+def _gate_log_path(args):
+    if args.log_file:
+        return Path(args.log_file)
+    folder = Path(args.file).parent if args.file else Path.cwd()
+    old = folder / GATE_LOG_NAME
+    review = shot_review_dir(folder)
+    if not review:
+        return old
+    new = review / GATE_LOG_NAME
+    if old.exists() and new.exists():
+        raise ValueError("分镜和审核目录均有门日志，请用 --log-file 选择")
+    path = old if old.exists() else new
+    if path.is_symlink() or path.with_name(f".{path.name}.lock").is_symlink():
+        raise ValueError("门日志或锁文件为链接，请核对 --log-file")
+    return path
+
+
 def append_gate_log(log_path, file_label, data, errors, warnings, hits):
     """追加门日志。记录失败只写 stderr，不影响校验结果与标准输出的 JSON。"""
     try:
@@ -445,8 +462,8 @@ def _parser():
     ap.add_argument("file", nargs="?", help="分镜 JSON 文件（容忍 ```json 围栏）")
     ap.add_argument("--n", type=int, choices=(4, 6, 9, 25), help="期望 shots 数量，默认按 grid_layout 推断")
     ap.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help=f"单条提示词字符上限，默认 {DEFAULT_MAX_CHARS}")
-    ap.add_argument("--no-log", action="store_true", help="不追加门日志（默认追加到目标文件同目录 .gate-log.jsonl）")
-    ap.add_argument("--log-file", help="门日志路径（默认 <目标文件目录>/.gate-log.jsonl）")
+    ap.add_argument("--no-log", action="store_true", help="不追加门日志")
+    ap.add_argument("--log-file", help="门日志路径，标准工程默认用分镜的 审核/.gate-log.jsonl，已有日志沿用原位")
     ap.add_argument("--stats", action="store_true", help="只汇总门日志（哪道检查最常响），不校验文件")
     ap.add_argument("--script", help="剧本 md 路径：给出时做 C11 场景覆盖对账（分镜是否漏场）")
     ap.add_argument("--json", action="store_true", help="输出 JSON：{ok, findings[], summary}")
@@ -461,8 +478,11 @@ def main(argv=None):
     if args.selftest:
         return selftest()
     if args.stats:
-        log_path = args.log_file or (Path(args.file).parent / GATE_LOG_NAME if args.file else Path.cwd() / GATE_LOG_NAME)
-        return print_stats(log_path)
+        try:
+            return print_stats(_gate_log_path(args))
+        except (OSError, ValueError) as exc:
+            print(f"门日志读取失败。{exc}", file=sys.stderr)
+            return 2
     if not args.file:
         ap.print_help()
         return 2
@@ -505,8 +525,13 @@ def main(argv=None):
             print(f"错误: {e}")
         print("PASS" if not errors else f"FAIL（{len(errors)} 错误 / {len(warnings)} 警告）")
     if not args.no_log:
-        log_path = Path(args.log_file) if args.log_file else Path(args.file).parent / GATE_LOG_NAME
-        append_gate_log(log_path, Path(args.file).name, data, errors, warnings, hits)
+        try:
+            log_path = _gate_log_path(args)
+            if not args.log_file:
+                log_path.parent.mkdir(exist_ok=True)
+            append_gate_log(log_path, Path(args.file).name, data, errors, warnings, hits)
+        except (OSError, ValueError) as exc:
+            print(f"门日志未写入。{exc}", file=sys.stderr)
     return 0 if not errors else 1
 
 

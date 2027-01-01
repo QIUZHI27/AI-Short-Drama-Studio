@@ -27,10 +27,14 @@
 import argparse
 import hashlib
 import json
-import re
 import sys
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from .state_io import source_files
+else:
+    from state_io import source_files
 
 LEDGER_NAME = "_ledger.json"
 GATE_VALUES = ("pending", "approved", "revise", "abandoned")
@@ -58,7 +62,7 @@ def find_ledgers(root: Path):
     """项目目录 → 全部 _ledger.json；单文件直接返回。"""
     if root.is_file():
         return [root]
-    return sorted(root.rglob(LEDGER_NAME))
+    return sorted(p for p in source_files(root, LEDGER_NAME) if p.name == LEDGER_NAME)
 
 
 def rel(p: Path, base: Path):

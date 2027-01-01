@@ -7,6 +7,7 @@
 用法：
   python qa_batch.py "<分镜目录>" [--pattern "*.mp4"] [--batch demo] [--out <底账.md>] [--json | --report-json]
   三种输出均核对同源与清单覆盖。核对失败退出 1，缺清单及接缝超阈仅提示复查。
+  新版工程的默认底账归入对应分镜的 审核/，同日重跑保留前次记录。
 自检：
   python qa_batch.py --selftest
 """
@@ -17,12 +18,15 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 
 if __package__:
     from . import manifest
+    from .state_io import shot_review_dir
 else:
     import manifest
+    from state_io import shot_review_dir
 
 SEAMS_IMPORT_ERROR = ""
 try:
@@ -84,6 +88,28 @@ def manifest_check(d: Path, videos=None, *, findings=None):
     ready = result["ok"] and not any(f["level"] == "FAIL" for f in findings)
     lines.append(f"- 同源判定：{'通过（参检文件与清单一致、全部定稿）' if ready else '**未通过**，请按上方问题核对清单与参检文件。'}")
     return "\n".join(lines), ready
+
+
+def _write_report(folder, target, today, text):
+    if not target:
+        base = folder.absolute()
+        shots = base.parent if base.name in ("视频段", "成片") else base
+        review = shot_review_dir(shots)
+        if review:
+            review.mkdir(exist_ok=True)
+            for n in count(1):
+                suffix = f"-{n}" if n > 1 else ""
+                path = review / f"_qa底账_{base.name}_{today}{suffix}.md"
+                try:
+                    with path.open("x", encoding="utf-8", newline="\n") as f:
+                        f.write(text)
+                    return path
+                except FileExistsError:
+                    continue
+    path = Path(target) if target else folder / f"_qa底账_{today}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
 
 
 def run(args):
@@ -197,9 +223,11 @@ def run(args):
     md.append("- 超阈处置：先核同源（上节）→ 再目检两侧缝帧 → 重做较弱一侧后复测。")
     md.append("")
 
-    out = Path(args.out) if args.out else (d / f"_qa底账_{today}.md")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(md), encoding="utf-8", newline="\n")
+    try:
+        out = _write_report(d, args.out, today, "\n".join(md))
+    except (OSError, ValueError) as exc:
+        print(f"底账未能保存，请检查 --out。{exc}", file=sys.stderr)
+        return 2
     print(table)
     print(f"\n底账已写出：{out}")
     if mready is not True:
@@ -257,7 +285,7 @@ def main():
     ap.add_argument("dir", nargs="?")
     ap.add_argument("--pattern", default="*.mp4")
     ap.add_argument("--batch", default="")
-    ap.add_argument("--out", default=None)
+    ap.add_argument("--out", default=None, help="底账路径，标准工程默认写入分镜的 审核/，独立目录就地写入")
     formats = ap.add_mutually_exclusive_group()
     formats.add_argument("--json", action="store_true", help="输出接缝数组，同源诊断写入 stderr")
     formats.add_argument("--report-json", action="store_true", help="输出接缝、清单判定和复查项")

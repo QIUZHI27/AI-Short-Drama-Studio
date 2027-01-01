@@ -52,6 +52,8 @@ WRITE_CASES = {
 JSON_CALLS = [
     ("commerce wrong profile", ["commerce.py", "check", DEMO, "--stage", "release", "--json"]),
     ("studio status", ["studio.py", "status", DEMO, "--json"]),
+    ("studio files", ["studio.py", "files", DEMO, "--json"]),
+    ("studio prepare", ["studio.py", "prepare", "{sample}/intake", "--form", "short", "--json"]),
     ("studio check", ["studio.py", "check", DEMO, "--json"]),
     ("validate_storyboard",
      ["validate_storyboard.py", f"{DEMO}/07_分镜/第1集/sb.json", "--json", "--no-log"]),
@@ -167,6 +169,17 @@ def check_repo(root):
                 add("FAIL", "I2", f"{label}: exit={rc} 但输出不可解析为 JSON",
                     "给该脚本的 --json 分支补结构化输出，或把早期 return 包进 JSON")
                 continue
+            if label == "studio prepare" and (rc or not isinstance(payload, dict)
+                    or payload.get("next_step") != "await_materials" or "init" in payload
+                    or not payload.get("guide") or not (sample / "intake/01_资产/脚本资料").is_dir()
+                    or any(p.is_file() for p in (sample / "intake").rglob("*"))):
+                add("FAIL", "I2", "首次准备未建好投放区或提前写了文件", "核对 prepare 与 init 的职责")
+            if label == "studio files" and (rc or not isinstance(payload, dict)
+                    or payload.get("ok") is not True or payload.get("applied") is not False
+                    or not all(isinstance(payload.get(k), list) for k in ("moves", "review", "duplicates", "conflicts"))
+                    or not any(isinstance(row, dict) and row.get("path") == "studio.json"
+                               and row.get("target") == "02_项目文档/studio.json" for row in payload["review"])):
+                add("FAIL", "I2", "示例盘点缺少根目录旧配置或预览状态异常", "核对文件管理的 JSON 契约")
             if label in WRITE_CASES:
                 event, flags, attempt, replay = WRITE_CASES[label]
                 if (rc or not isinstance(payload, dict) or payload.get("ok") is not True

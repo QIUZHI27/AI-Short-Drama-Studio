@@ -67,7 +67,7 @@ def samples(tmp, video):
     shop = write(tmp / paths["review"], commerce_media._page(edit, paths))
     (tmp / paths["artifact"]).parent.mkdir(parents=True)
     shutil.copyfile(video, tmp / paths["artifact"])
-    return {"board": drama / ".studio/board.html", "index": shots / "审核" / dual_review.INDEX_NAME,
+    return {"board": drama / "02_项目文档/.studio/board.html", "index": shots / "审核" / dual_review.INDEX_NAME,
             "dual": folder / "审核" / dual_review.OUT_NAME, "blind": blind, "qc": qc, "shop": shop}
 
 

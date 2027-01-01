@@ -8,7 +8,7 @@
 
 ```bash
 python scripts/media_qc.py inspect 作品 --unit 第1集 --shot 01 --attempt 2 --save --json
-python scripts/media_qc.py inspect 作品 --video 片段/01.mp4 --require-audio --json
+python scripts/media_qc.py inspect 作品 --video 07_分镜/第1集/视频段/01.mp4 --require-audio --json
 ```
 
 - 技术信号需要 FFmpeg、ffprobe、CUDA 解码及 `scale_cuda` 和支持 CUDA 的 PyTorch。默认 `--device cuda:0`。音轨由 FFmpeg 按原始采样率读出 PCM，各声道峰值和连续近满幅样本等统计在 CUDA 上执行。视频在显卡解码、缩放和计算，经过 NV12 回读再按批上传。未配置 CPU 回退。
@@ -30,7 +30,7 @@ python scripts/media_qc.py inspect 作品 --video 片段/01.mp4 --require-audio 
 提供本机 Hugging Face 格式 CLIP 模型目录后开启。仅从本机加载 `model.safetensors`，需要 `config.json`，文字对照还需要对应的分词文件。此路径另需 Transformers、safetensors 和 Pillow。工具不下载模型、不执行远程模型代码。可参考已验证的[模型文件清单](https://huggingface.co/sentence-transformers/clip-ViT-B-32/tree/327ab6726d33c0e22f920c83f2ff9e4bd38ca37f/0_CLIPModel)。
 
 ```bash
-python scripts/media_qc.py inspect 作品 --unit 第1集 --shot 01 --plan _inputs/质检.json --model-dir 本机模型目录 --sample-count 12 --save --json
+python scripts/media_qc.py inspect 作品 --unit 第1集 --shot 01 --plan 02_项目文档/_inputs/第1集/质检.json --model-dir 本机模型目录 --sample-count 12 --save --json
 ```
 
 `--model-dir` 相对于当前工作目录或填写绝对路径。`--plan` 相对于作品根目录。只给模型目录时，将首帧与后续抽样帧对照。指定文字或图片对照时，缺模型会标明未检查。抽样数允许 1 到 32，默认 8。单点取真实首帧，多点尽量覆盖真实首尾，短片可能不足指定数量。技术检查仍扫描全片。
@@ -64,7 +64,7 @@ python scripts/media_qc.py inspect 作品 --unit 第1集 --shot 01 --plan _input
 
 ## 本地回看与复核
 
-新短视频的 `--save` 在 `02_项目/_eval/media/报告指纹/`，短剧和已有根部评估的旧工程在 `_eval/media/报告指纹/` 保存 `report.json` 和 `index.html`。回看页通过相对路径打开原片，浏览器须支持视频编码。报告含原片路径、镜号、模型指纹、对照标签与检查结果，应随作品保密。
+`--save` 将 `report.json` 和 `index.html` 放入管理目录下的 `_eval/media/报告指纹/`。新短剧用 `02_项目文档/`，新短片用 `02_项目/`，旧工程已有根级 `_eval/` 时沿用原位。回看页通过相对路径打开原片，浏览器须支持视频编码。报告含原片路径、镜号、模型指纹、对照标签与检查结果，应随作品保密。
 
 先点“需要复查”中的时间或抽样最低分。看到“已定位”后再对照画面。绿色观察框按视频实际显示区域绘制，可手动隐藏。播放或拖离该时间点后，观察框自动收起。音轨超出画面的区间会保留原始时间提示。
 

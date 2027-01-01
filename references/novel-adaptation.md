@@ -22,9 +22,10 @@
 ### 2.1 建索引
 
 ```bash
-python scripts/novel_index.py index 原著.txt
-# 产出 原著所在目录/_novel/index.json
+python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt" --root "作品"
 ```
+
+`--root` 指向已有作品。新短剧与 `studio.py init --novel` 共用 `02_项目文档/_novel/index.json`。根目录已有 `_novel/` 时继续在原位读写，两处都有时先核对。单独处理文本时可省略 `--root`，此时以原著所在目录为基准，不向上查找工程。
 
 索引内容：
 
@@ -37,7 +38,7 @@ python scripts/novel_index.py index 原著.txt
 ### 2.2 分集区间建议
 
 ```bash
-python scripts/novel_index.py candidates <项目> --episodes 24
+python scripts/novel_index.py candidates "作品" --episodes 24
 ```
 
 按字数把章节均分成 N 段，给出「第 1-3 章 → 第 1 集」这样的区间。**只给区间，不给任何剧情判断。**
@@ -47,10 +48,10 @@ python scripts/novel_index.py candidates <项目> --episodes 24
 正文超过 200KB 时，`index` 只出章节骨架，情节点留空并提示分批：
 
 ```bash
-python scripts/novel_index.py index 原著.txt --chapters 1-5 --out _novel/part1.json
+python scripts/novel_index.py index "作品/01_原始素材投放区/原著.txt" --chapters 1-5 --out "作品/02_项目文档/_novel/part1.json"
 ```
 
-这是「长剧本分批读时记录实际已读范围」纪律的工程化——`read_range` 字段就是记录，`unread` 是待补清单。
+`--out` 直接指定分卷文件，不能与 `--root` 同用。`candidates` 读取主索引 `index.json`，不会自动合并分卷。`read_range` 记录已分析范围，`unread` 列出待补章节。
 
 ## 三、不能做什么（容易误用的三处）
 
@@ -70,10 +71,10 @@ python scripts/novel_index.py index 原著.txt --chapters 1-5 --out _novel/part1
 
 ```text
 原著.txt
-   ↓ novel_index.py index
-_novel/index.json（章节 + 情节点位置）
+   ↓ novel_index.py index 原著.txt --root 作品
+02_项目文档/_novel/index.json（章节 + 情节点位置）
    ↓ candidates 给区间建议（人确认边界）
-第1集/剧本.md …（剧本台）
+04_剧本/第1集/剧本.md …（剧本台）
    ↓ 五工位推进
 成片
 ```

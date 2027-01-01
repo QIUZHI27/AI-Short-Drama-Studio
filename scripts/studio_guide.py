@@ -58,7 +58,8 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
                      rel(unit["script"] if short else unit["sbd"] / "sb.json"))
     if not ep["treatment"] and not short:
         if first == "concept":
-            return _step(first, "写一句话梗概", f"先在 {rel(paths['project'])}/brief.md 说明受众和目标，再写主角、目标和阻力。",
+            brief = project_path(root, "brief.md") if paths["project"].name == "02_项目文档" else paths["project"] / "brief.md"
+            return _step(first, "写一句话梗概", f"先在 {rel(brief)} 说明受众和目标，再写主角、目标和阻力。",
                          rel(paths["story"] / "synopsis.md"))
         if first == "characters":
             return _step(first, "确定主要角色", "梗概已就位，补上主要人物的目标与关系。", rel(paths["story"] / "characters.md"))
@@ -104,8 +105,13 @@ def prepare(info, units, paths):
     for ep, unit in zip(episodes, units, strict=True):
         started = any(ep[key] for key in ("treatment", "script", "acting", "prompts", "plates", "storyboard", "segments"))
         ep["state"] = "final" if ep["final"] else "started" if started else "empty"
-        ep["step"] = (_commerce_step(business, paths) if business else
-                      episode_step(info, ep, unit, paths, first, needs_assets))
+        if info.get("awaiting_materials"):
+            ep["step"] = _step("concept", "核对素材投放",
+                               "尚未正式建档。按投放清单核对已有文件，暂无素材也可以说明。",
+                               ".", "intake")
+        else:
+            ep["step"] = (_commerce_step(business, paths) if business else
+                          episode_step(info, ep, unit, paths, first, needs_assets))
     if episodes:
         priority = {"started": 0, "empty": 1, "final": 2}
         ep = min(episodes, key=lambda item: (priority[item["state"]], item["num"]))
@@ -123,6 +129,9 @@ def guide(info, ep):
     root = info["project"]
     cost = info.get("cost") or {}
     step = ep["step"]
+    if step["kind"] == "intake":
+        flags = ("--profile", "commerce") if info.get("profile") == "commerce" else ()
+        return dict(step, argv=command(root, "prepare", "--form", info["form"], *flags))
     shared = step["stage"] in ("concept", "characters") and not info.get("focus_episode")
     scope = {"episode": ep["num"]} if info["form"] == "drama" and not shared else {}
     bad, pending, prior = (cost.get(k, 0) for k in ("bad_lines", "pending", "unsettled_superseded"))

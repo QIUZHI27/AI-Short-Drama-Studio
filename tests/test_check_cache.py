@@ -23,7 +23,7 @@ class CheckCacheTests(unittest.TestCase):
         # Windows 的 TEMP 可能是 8.3 短路径，模拟 lstat 时须与项目入口使用同一路径。
         self.root = Path(tmp.name).resolve(strict=True) / "项目"
         shutil.copytree(DEMO, self.root, ignore=shutil.ignore_patterns(".studio"))
-        self.file = self.root / ".studio" / check_cache.FILENAME
+        self.file = self.root / "02_项目文档/.studio" / check_cache.FILENAME
         self.script = self.root / "04_剧本/第1集/剧本.md"
         self.board = self.root / "07_分镜/第1集/sb.json"
 
@@ -138,6 +138,19 @@ class CheckCacheTests(unittest.TestCase):
             with patch.object(check_cache.state_io, "write_json", side_effect=OSError("只读")):
                 self.check(0, 3, expected=full)
             self.assertEqual(self.file.read_text(encoding="utf-8"), text)
+
+    def test_old_cache_stays_in_place_and_double_cache_fails_closed(self):
+        self.check(0, 3)
+        old = self.root / ".studio"
+        self.file.parent.rename(old)
+        before = (old / check_cache.FILENAME).read_bytes()
+        self.check(3, 0)
+        self.assertFalse(self.file.parent.exists())
+        self.file.parent.mkdir()
+        with self.assertRaisesRegex(ValueError, "均有 .studio"):
+            studio.run_check(self.root, incremental=True)
+        self.assertEqual((old / check_cache.FILENAME).read_bytes(), before)
+        self.assertFalse(self.file.exists())
 
     def test_cache_target_link_and_input_escape_bypass(self):
         full = self.check(0, 3)

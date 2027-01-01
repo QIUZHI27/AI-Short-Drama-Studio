@@ -116,6 +116,12 @@ class CommerceScriptTests(unittest.TestCase):
         _write(self.root / BOARD, board)
         _write(self.plan, plan)
         approved = _read(self.product)
+        # 此例按新作品的投放清单放置原件，其他用例仍覆盖旧版扁平资产库。
+        for name, folder in (("front.png", "商品原图"), ("spec.txt", "规格证明")):
+            source = self.root / "01_资产" / name
+            dest = source.parent / folder
+            dest.mkdir()
+            source.rename(dest / name)
         _write(self.product, product)
         with self.assertRaisesRegex(ValueError, "rights"):
             self.validate()

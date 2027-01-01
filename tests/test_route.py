@@ -35,10 +35,18 @@ class RoutingTests(unittest.TestCase):
             for form, query, key, value in [("short", "一条30秒口播", "target_seconds", 30),
                                             ("drama", "小说改成3集", "episodes", 3)]:
                 root = Path(tmp) / ("作品 " + form)
-                argv = route_request(query, root)["init_if_requested"]
+                plan = route_request(query, root)
+                argv = plan["prepare"]
+                self.assertNotIn("init_if_requested", plan)
                 self.assertFalse(root.exists())
+                prepared = json.loads(subprocess.check_output(argv))
+                self.assertNotIn("init", prepared)
+                self.assertFalse(any(p.is_file() for p in root.rglob("*")))
+                self.assertEqual(route_request(query, root)["prepare"], argv)
+                checked = json.loads(subprocess.check_output([*argv, "--materials", "none"]))
+                argv = checked["init"]
                 subprocess.run(argv, check=True, capture_output=True)
-                cfg = root / ("02_项目/studio.json" if form == "short" else "studio.json")
+                cfg = root / ("02_项目/studio.json" if form == "short" else "02_项目文档/studio.json")
                 self.assertEqual(json.loads(cfg.read_text(encoding="utf8"))[key], value)
                 if form == "short":
                     cfg.unlink()

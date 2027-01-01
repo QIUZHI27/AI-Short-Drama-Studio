@@ -9,7 +9,7 @@
 
 用法：
   python scripts/measure_ref.py probe <视频> [--out _refs/名字.json] [--threshold 0.35]
-  python scripts/measure_ref.py spec  <视频> [--frames] [--out _refs/名字_spec.json]
+  python scripts/measure_ref.py spec  <视频> [--frames] [--root 作品目录 | --out 规格文件]
   python scripts/measure_ref.py diff <参考JSON> <本项目成片目录或视频> [--json]
   python scripts/measure_ref.py selftest
 
@@ -26,6 +26,11 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+
+if __package__:
+    from .state_io import project_path
+else:
+    from state_io import project_path
 
 HERE = Path(__file__).resolve().parent
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
@@ -313,8 +318,20 @@ def cmd_spec(args):
     if not video.exists():
         print(f"文件不存在：{video}", file=sys.stderr)
         return 2
-    out = Path(args.out) if args.out else Path("_refs") / f"{video.stem}_spec.json"
+    root = Path(getattr(args, "root", None) or ".")
+    if not args.out and not root.is_dir():
+        print(f"作品目录不存在：{root}", file=sys.stderr)
+        return 2
+    try:
+        out = Path(args.out) if args.out else project_path(root, "_refs") / f"{video.stem}_spec.json"
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     frames_dir = out.parent / f"{video.stem}_frames" if args.frames else ""
+    if not args.out and (out.parent.is_symlink() or out.parent.is_junction() or out.is_symlink()
+                         or out.exists() or frames_dir and (frames_dir.exists() or frames_dir.is_symlink())):
+        print("规格或证据目录已存在或为链接，请用 --out 明确指定输出位置", file=sys.stderr)
+        return 2
     try:
         spec = build_spec(video, args.threshold, frames_dir)
     except RuntimeError as e:
@@ -531,7 +548,9 @@ def main():
     p2.add_argument("--json", action="store_true")
     p3 = sub.add_parser("spec", help="产出视觉规格骨架（节奏数据 + 待填字段）")
     p3.add_argument("video")
-    p3.add_argument("--out", default="", help="规格 JSON 路径，默认 _refs/<片名>_spec.json")
+    target = p3.add_mutually_exclusive_group()
+    target.add_argument("--root", help="在作品管理目录的 _refs/ 中保存规格和证据帧")
+    target.add_argument("--out", default="", help="规格 JSON 路径，缺省按当前目录定位 _refs/")
     p3.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p3.add_argument("--frames", action="store_true", help="同时抽每镜三帧证据图")
     p3.add_argument("--json", action="store_true")

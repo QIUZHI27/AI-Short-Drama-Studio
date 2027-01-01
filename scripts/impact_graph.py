@@ -9,7 +9,7 @@
   2. <项目>/_manifest.json → 每段对应的镜号与产物文件名
   3. <项目>/素材/ 与 场景板/ → 判断引用是否断链
 
-数据文件：短视频放在 02_项目/_impact.json，旧项目与短剧兼容根目录（可重建索引）
+数据文件：短视频 02_项目/_impact.json，短剧 02_项目文档/_impact.json，旧索引兼容根目录。
 
 用法：
   python scripts/impact_graph.py build <项目> [--json]

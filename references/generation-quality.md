@@ -64,8 +64,8 @@ python scripts/prompt_compiler.py compile examples/prompt-compiler --intent inte
 指定 `--unit` 与 `--shot` 时，会先运行[连续性核对](continuity-log.md#按分镜核对状态)。中文稿带入首帧、动作和尾帧，剪辑说明和审片建议只作核对。英文稿须在意图的 `continuity` 中填写 `sha256` 以及对应的英文 `entry`、`exit` 和有变化时的 `events`。缺译稿会返回 PC03 及应核对的原账指纹。镜号保留前导零。
 
 ```bash
-python scripts/prompt_compiler.py compile 作品 --intent _inputs/意图.json --target _inputs/目标.json --unit 第1集 --shot 01 --output _inputs/01-v1.json --json
-python scripts/generation_trace.py preview 作品 --input-spec _inputs/01-v1.json --json
+python scripts/prompt_compiler.py compile 作品 --intent 02_项目文档/_inputs/第1集/意图.json --target 02_项目文档/_inputs/目标.json --unit 第1集 --shot 01 --output 02_项目文档/_inputs/第1集/01-v1.json --json
+python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_inputs/第1集/01-v1.json --json
 ```
 
 `--output` 只新建文件，不覆盖已有版本。`compiled.segments` 给出每段来源和 Unicode 字符区间，起点含、终点不含，连续覆盖正文。`spec_sha256` 对应编译结果，实际提交可用的 `input_sha256` 还包含规格路径及参考内容指纹。不要将两者混用。`generation_trace` 在预检和登记时重新编译，来源、模板、台账或正文不符时拒绝继续。已登记的历史版本仍可脱离现有源文件回看。`compiled` 自身变化不算平台生成参数变化。
@@ -74,7 +74,7 @@ python scripts/generation_trace.py preview 作品 --input-spec _inputs/01-v1.jso
 
 ## 准备实际输入
 
-以下示例用 `作品` 表示项目根目录。短剧按示例将每镜规格放进项目内的 `_inputs/`。新短片改用 `02_项目/_inputs/`，命令中的输入输出路径也加上 `02_项目/`。路径一律相对作品根目录。已绑定回执的旧规格保留原路径。以下内容按实际平台、模型和源文件替换，不要传入原始请求头、带签名的下载链接或密钥。仅提交真实送出的最终正文。
+示例中的 `作品` 是项目根目录，输入输出路径均相对于它。新短剧每镜规格放进 `02_项目文档/_inputs/第N集/`，全剧共用的工作流与目标配置只在上一级存一份。普通短片用 `02_项目/_inputs/`，省去集号。带货变体复用按[带货活动](commerce-campaign.md)保留在 `02_项目/commerce/`。回执已绑定的旧规格保留原路径。以下内容按实际平台、模型和源文件替换，不要传入原始请求头、带签名的下载链接或密钥。仅提交真实送出的最终正文。
 
 ```json
 {
@@ -88,11 +88,11 @@ python scripts/generation_trace.py preview 作品 --input-spec _inputs/01-v1.jso
   "width": 960, "height": 544, "frames": 96, "fps": 24,
   "references": [
     {"role": "character", "path": "05_资产/顾寒.png", "purpose": "固定发束、衣领和袖口"},
-    {"role": "first_frame", "path": "07_分镜/第1集/首帧.png", "purpose": "右手在碗左侧"},
-    {"role": "last_frame", "path": "07_分镜/第1集/尾帧.png", "purpose": "食指停在缺口处"}
+    {"role": "first_frame", "path": "07_分镜/第1集/首帧/段01/定稿.png", "purpose": "右手在碗左侧"},
+    {"role": "last_frame", "path": "07_分镜/第1集/首帧/段02/定稿.png", "purpose": "食指停在缺口处，衔接下一段首帧"}
   ],
   "parameters": {"steps": 20, "guidance": 4.5},
-  "workflow_file": "_inputs/workflow.json"
+  "workflow_file": "02_项目文档/_inputs/workflow.json"
 }
 ```
 
@@ -103,12 +103,12 @@ python scripts/generation_trace.py preview 作品 --input-spec _inputs/01-v1.jso
 
 ## 登记与回看
 
-以下 PowerShell 示例假定实际规格为 `作品/_inputs/S01.json`。先在本地预检。下列工具都不请求平台、不创建远程任务、不自动重试。估价、确认和实际提交沿用制作流程。确认实际送出的输入与预检一致后再登记，任务编号换成真实值。
+以下 PowerShell 示例使用 `作品/02_项目文档/_inputs/第1集/S01.json`。先在本地预检。下列工具都不请求平台、不创建远程任务、不自动重试。估价、确认和实际提交沿用制作流程。确认实际送出的输入与预检一致后再登记，任务编号换成真实值。
 
 ```powershell
-$preview = python scripts/generation_trace.py preview 作品 --input-spec _inputs/S01.json --json | ConvertFrom-Json
+$preview = python scripts/generation_trace.py preview 作品 --input-spec 02_项目文档/_inputs/第1集/S01.json --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$preview.input_sha256) { throw '预检失败' }
-python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec _inputs/S01.json --expect-input-sha $preview.input_sha256 --job-id run-001 --request-id run-001-submit --json
+python scripts/task_ledger.py submit 作品 --unit 第1集 --shot S01 --input-spec 02_项目文档/_inputs/第1集/S01.json --expect-input-sha $preview.input_sha256 --job-id run-001 --request-id run-001-submit --json
 ```
 
 登记时重新取指纹。若变动则退出 3 且不追加，不得把此状态当成远端请求失败。先到平台核对真实任务。`--job-id` 可省略，仅填平台的短编号。`--attempt` 采用本地登记返回的次数。下例按第一次成功、实际扣 6 分填写。
@@ -133,7 +133,7 @@ python scripts/task_ledger.py report 作品 --json
 
 `settle` 只核销被替换的旧尝试。即使平台报告成功，也只归入成功费用，旧片不会获得验收或取代当前选片。当前第 2 次仍要用 `result` 或 `cancel` 传 `--attempt 2`。尚未核销的次数单列在 `unsettled_superseded`。有未核销项时，总额只包含已知扣费。使用请求号或核销功能后，同一本账请统一使用支持它们的脚本，旧版可能忽略请求号或跳过核销行。
 
-新短视频的任务与审核账本及锁位于 `02_项目/`，旧账本按原位置续写。`_tasks.jsonl` 含私有正文和完整参数，`_review_ledger.jsonl` 含审阅笔记。不要对外发送这两个文件和 `_inputs/`。默认查看隐藏正文、负向词、用途和参数值，`show` 或 `preview` 显式传 `--include-content` 才会输出明文。筛查仅能识别常见凭证格式。项目仓库忽略这些路径，独立作品库需在自己的版本控制中保护它们。
+任务与审片账本及对应锁文件在同一目录。新短剧用 `02_项目文档/`，新短片用 `02_项目/`，旧账本按原位置续写。`_tasks.jsonl` 含私有正文和完整参数，`_review_ledger.jsonl` 含审阅笔记。不要对外发送这两个文件和 `_inputs/`。默认查看隐藏正文、负向词、用途和参数值，`show` 或 `preview` 显式传 `--include-content` 才会输出明文。筛查仅能识别常见凭证格式。项目仓库忽略这些路径，独立作品库需在自己的版本控制中保护它们。
 
 ## 审片与复评
 

@@ -7,7 +7,7 @@
 
     01_资产/            ← 01_原始素材投放区
     02_项目/            ← 02_项目文档（含 history/）
-    03_脚本/            ← 04_剧本/脚本.md
+    03_脚本/            ← 04_剧本/ 的脚本与附件，08_提示词/ 并入 提示词/
     04_分镜/            ← 07_分镜（视频段/成片/审核/废弃/首帧/音频）
     05_最终成片/        只收已验收主片，不自动选取候选
     06_发布/            ← 10_发布
@@ -15,7 +15,7 @@
 
 铁律：
   1. **移动非删除**：全程 shutil.move，不 rmtree；旧目录最终落 `02_项目/history/_迁移备份-<时间戳>/`
-  2. **幂等**：已是新骨架（03_脚本 + 04_分镜 都在）直接跳过，返回 0
+  2. **幂等**：已是完整独立骨架直接跳过。残缺、混合布局先核对
   3. **落清单**：迁移前记录每个文件 path+size+sha256，迁移后逐条核对
   4. **不覆盖**：目标已存在同名文件时停手报错，不强行覆盖
 
@@ -28,14 +28,24 @@
 """
 import argparse
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote
+
+if __package__:
+    from . import project_files, state_io, studio
+else:
+    import project_files
+    import state_io
+    import studio
 
 # 旧目录名 → 新目录名（None 表示该目录没有对应新目录，内容并入他处或不迁）
 # 顺序有意义：先搬「整目录对应」的，再搬「内容并入」的。
@@ -46,13 +56,15 @@ DIR_MAP = (
     ("10_发布", "06_发布"),
     ("11_云端AI key", "07_云端AI key"),
 )
-# 内容并入：脚本.md → 03_脚本/；资产图 → 01_资产/
+# 保留脚本附件以及提示词的相对目录，不按扩展名丢下字幕或配音稿。
 CONTENT_MAP = (
-    ("04_剧本", "03_脚本", {".md"}),
-    ("05_资产", "01_资产", None),
+    ("04_剧本", "03_脚本"),
+    ("05_资产", "01_资产"),
+    ("08_提示词", "03_脚本/提示词"),
 )
 # 短视频用不上的短剧目录：整体进备份，不迁
-DROPPED = ("03_故事", "06_表演", "08_提示词", "09_场景板")
+DROPPED = ("03_故事", "06_表演", "09_场景板")
+OLD_NAMES = tuple(old for old, _ in DIR_MAP + CONTENT_MAP) + DROPPED
 NEW_MARKERS = ("03_脚本", "04_分镜")
 
 
@@ -64,10 +76,22 @@ def sha256(p: Path):
     return h.hexdigest()
 
 
+def entries(folder: Path):
+    """逐层检查后再递归，拒绝把链接目标当作项目内容读取、移动。"""
+    for path in sorted(folder.iterdir()):
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise ValueError(f"发现链接，无法安全迁移：{path}")
+        yield path
+        if path.is_dir():
+            yield from entries(path)
+        elif not path.is_file():
+            raise ValueError(f"非常规文件，无法核对：{path}")
+
+
 def snapshot(root: Path):
     """迁移前清单：每个文件的相对路径 + 大小 + sha256。"""
     out = []
-    for p in sorted(root.rglob("*")):
+    for p in entries(root):
         if p.is_file():
             out.append({"path": str(p.relative_to(root)).replace("\\", "/"),
                         "size": p.stat().st_size, "sha256": sha256(p)})
@@ -75,7 +99,9 @@ def snapshot(root: Path):
 
 
 def already_migrated(root: Path):
-    return all((root / m).is_dir() for m in NEW_MARKERS)
+    names = [*studio.SHORT_TOP_DIRS[:4], *(state_io.short_dir(root, k) for k in state_io.SHORT_DIRS)]
+    return (all((root / name).is_dir() for name in names)
+            and not any((root / name).exists() for name in OLD_NAMES))
 
 
 def is_short_project(root: Path):
@@ -84,45 +110,68 @@ def is_short_project(root: Path):
     为什么必须挡：迁移动作按「短剧七目录 → 短视频独立目录」写死映射，
     对短剧项目跑一次会把整个项目骨架改成短视频的（实测确认），属数据破坏。
     """
-    cfg_file = root / "studio.json"
-    if cfg_file.is_file():
-        try:
-            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-            cfg = {}
-        form = cfg.get("form")
-        if form == "short":
-            return True
-        if form in ("drama", "replica"):
-            return False
-    if already_migrated(root):
-        return True
-    # 无配置：复刻标志物 → 不是短视频
+    # 复刻、分集目录与短片配置冲突时也不应迁移。
     if (root / "00_输入").is_dir() and (
             (root / "project.json").is_file() or (root / "01_切片").is_dir()):
         return False
-    # 无配置：07_分镜 下有 第N集/ → 短剧结构
-    shots = root / "07_分镜"
-    if shots.is_dir() and any(p.is_dir() and p.name.startswith("第") for p in shots.iterdir()):
+    if any(p.is_dir() and studio.EP_RE.fullmatch(p.name)
+           for d in ("04_剧本", "07_分镜") for p in (root / d).glob("第*集")):
         return False
+    cfg_file = state_io.project_path(root, "studio.json")
+    if cfg_file.exists():
+        cfg = state_io.strict_json(cfg_file.read_text(encoding="utf-8-sig"))
+        return isinstance(cfg, dict) and cfg.get("form") == "short"
     # 无配置但有短视频播种目录 → 认作短视频
     if (root / "03_脚本").is_dir() or (root / "01_资产").is_dir():
         return True
     return False
 
 
-def plan(root: Path):
+def check_destinations(root, paths, moves, conflicts):
+    """按计划后的路径查重。整目录移动也可能带入同名文件，或把文件放在拟建目录上。"""
+    mapping = {src: dst for src, dst, _ in moves}
+    files = set()
+    dirs = {root / name for name in studio.project_directories("short")}
+    for path in paths:
+        rel = path.relative_to(root)
+        top = root / rel.parts[0]
+        dest = mapping.get(path, mapping.get(top, top).joinpath(*rel.parts[1:]))
+        if path.is_dir():
+            dirs.add(dest)
+        else:
+            if dest in files:
+                conflicts.append(f"多个文件将落在同一位置：{dest.relative_to(root)}")
+            files.add(dest)
+            dirs.update(dest.parents)
+    for dest in sorted(files & dirs):
+        conflicts.append(f"文件与目录同名：{dest.relative_to(root)}")
+
+
+def check_bindings(root, paths, conflicts):
+    """不重写路径签名或页面链接。检查根、项目文档、分镜等位置的活动记录。"""
+    for path in paths:
+        ext = path.suffix.lower()
+        if ext not in {".json", ".jsonl", ".html", ".htm", ".md", ".js", ".css"} or not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(p == "history" or p.casefold().endswith("云端ai key") for p in rel.parts):
+            continue
+        text = html.unescape(unquote(path.read_text(encoding="utf-8-sig")))
+        linked = re.search(r"(?:\b(?:href|src|poster)\s*=|url\s*\(|\]\s*[(:])", text, re.I)
+        if (ext not in {".json", ".jsonl"} and linked
+                or ext != ".md" and any(name in text or json.dumps(name)[1:-1] in text for name in OLD_NAMES)):
+            conflicts.append(f"{rel} 含页面链接或引用旧位置，保留原布局并先核对")
+
+
+def plan(root: Path, paths=None):
     """算出要做的事，不落盘。返回 {moves, drops, conflicts}。"""
     moves, drops, conflicts = [], [], []
-    # 相对路径也属于证据。不能只核对文件内容就把引用旧分镜的回执一并改名。
-    bound = [root / name for name in ("_tasks.jsonl", "_review_ledger.jsonl", "_continuity.json")]
-    bound.extend((root / "_eval/media").glob("*/report.json"))
-    old_names = [name for name, *_ in (*DIR_MAP, *CONTENT_MAP)] + list(DROPPED)
-    for record in bound:
-        if record.is_file():
-            text = record.read_text(encoding="utf-8-sig")
-            if any(name in text or json.dumps(name)[1:-1] in text for name in old_names):
-                conflicts.append(f"{record.relative_to(root)} 引用旧位置，保留原布局并先核对回执")
+    if paths is None:
+        paths = list(entries(root))
+    check_bindings(root, paths, conflicts)
+    for name in OLD_NAMES:
+        if (root / name).exists() and not (root / name).is_dir():
+            conflicts.append(f"旧目录被文件占用：{name}")
     for name in ("05_发布", "06_云端AI key"):
         if os.path.lexists(root / name):
             conflicts.append(f"混有独立短片目录 {name}，请先核对布局")
@@ -135,9 +184,8 @@ def plan(root: Path):
             continue
         moves.append((src, dst, "整目录"))
     # 配置与账本随项目迁移。旧评估页面含相对链接，保持原位。
-    for name in ("studio.json", "_tasks.jsonl", "._tasks.jsonl.lock",
-                 "_review_ledger.jsonl", "._review_ledger.jsonl.lock", "_continuity.json",
-                 "._continuity.json.lock", "_impact.json", "_reviews"):
+    for name in (*sorted(project_files.CONTROL | project_files.RECORDS), "._tasks.jsonl.lock",
+                 "._review_ledger.jsonl.lock", "._continuity.json.lock", "_reviews", "_novel"):
         src, dst = root / name, root / "02_项目" / name
         if not src.exists():
             continue
@@ -145,24 +193,25 @@ def plan(root: Path):
             conflicts.append(f"项目记录重名：{name}")
         else:
             moves.append((src, dst, "内容并入"))
+    if (root / "脚本.md").is_file():
+        moves.append((root / "脚本.md", root / "03_脚本/脚本.md", "内容并入"))
     for folder in ("02_项目", "02_项目文档"):
         if (root / folder / "_迁移报告.json").exists():
             conflicts.append(f"已有迁移报告：{folder}/_迁移报告.json")
-    for old, new, exts in CONTENT_MAP:
+    for old, new in CONTENT_MAP:
         src, dst = root / old, root / new
         if not src.is_dir():
             continue
         for f in sorted(src.rglob("*")):
             if not f.is_file():
                 continue
-            if exts and f.suffix.lower() not in exts:
-                continue
             rel = f.relative_to(src)
+            if (old == "04_剧本" and f.parent == src and f.suffix.lower() in {".txt", ".htm", ".html", ".md"}
+                    and project_files.PROMPT.search(f.stem)):
+                rel = Path("提示词") / rel
             tgt = dst / rel
-            if os.path.lexists(tgt) or (new == "01_资产" and os.path.lexists(root / "01_原始素材投放区" / rel)):
-                conflicts.append(f"目标已有同名文件：{new}/{rel}")
-                continue
             moves.append((f, tgt, "内容并入"))
+    check_destinations(root, paths, moves, conflicts)
     for name in DROPPED:
         d = root / name
         if d.is_dir() and any(d.rglob("*")):
@@ -172,6 +221,8 @@ def plan(root: Path):
 
 def apply(root: Path, pl, stamp):
     backup = root / "02_项目/history" / f"_迁移备份-{stamp}"
+    if any((root / d / "history" / backup.name).exists() for d in state_io.PROJECT_FOLDERS.values()):
+        raise FileExistsError(f"迁移备份已存在：{backup.name}")
     done = []
     # 先建目标父目录再移动，move 不会自己建父级
     for src, dst, kind in pl["moves"]:
@@ -182,10 +233,10 @@ def apply(root: Path, pl, stamp):
         done.append({"from": str(src.relative_to(root)).replace("\\", "/"),
                      "to": str(dst.relative_to(root)).replace("\\", "/"),
                      "kind": kind})
-    for name in ("01_资产", "02_项目", "03_脚本/提示词", "04_分镜", "06_发布", "07_云端AI key"):
+    for name in studio.project_directories("short"):
+        if name == state_io.SHORT_DIRS["final"] and (root / "最终成片").is_dir():
+            continue
         (root / name).mkdir(parents=True, exist_ok=True)
-    if not (root / "最终成片").exists():
-        (root / "05_最终成片").mkdir(exist_ok=True)
     backup.mkdir(parents=True)
     for d in pl["drops"]:
         tgt = backup / d.name
@@ -195,10 +246,8 @@ def apply(root: Path, pl, stamp):
     def is_empty_tree(d: Path):
         return not any(p.is_file() for p in d.rglob("*"))
 
-    old_names = [old for old, _new in DIR_MAP] + [old for old, _new, _exts in CONTENT_MAP]
     # 短视频用不上的短剧目录即使是空的也要移走，否则「完全隔离」不成立
-    old_names += list(DROPPED)
-    for old in old_names:
+    for old in OLD_NAMES:
         d = root / old
         if d.is_dir() and is_empty_tree(d):
             shutil.move(str(d), str(backup / old))
@@ -210,16 +259,27 @@ def run(root: Path, apply_it: bool):
     if not root.is_dir():
         print(f"目录不存在：{root}")
         return 2
-    if already_migrated(root):
-        print(f"已是短视频独立骨架，无需迁移：{root}")
-        return 0
-    if not is_short_project(root):
-        print(f"这不是短视频项目，拒绝迁移：{root}")
-        print("本脚本只把「共用七目录的旧短视频项目」迁到独立 7 目录。")
-        print("短剧项目（07_分镜 下有 第N集/）与复刻项目（00_输入 + project.json）都不该迁——")
-        print("迁了会把整个项目骨架改错。确认 studio.json 的 form 为 short 后再试。")
-        return 2
-    pl = plan(root)
+    hint = f'预览散落文件：python scripts/studio.py files "{root}"'
+    try:
+        if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
+            raise ValueError("作品根目录不能是链接")
+        paths = list(entries(root))
+        if not is_short_project(root):
+            print(f"无法确认这是共用目录的短视频工程，拒绝迁移：{root}")
+            return 2
+        if already_migrated(root):
+            print(f"已是短视频独立骨架，无需迁移：{root}")
+            print(hint)
+            return 0
+        if any((root / name).exists() for name in NEW_MARKERS):
+            raise ValueError("短视频独立目录残缺或混有旧布局")
+        if not any((root / name).is_dir() for name in ("04_剧本", "07_分镜")):
+            raise ValueError("未找到共用布局的 04_剧本 或 07_分镜，保留原位")
+        pl = plan(root, paths)
+    except (ValueError, OSError, RecursionError) as exc:
+        print(f"未执行迁移。{exc}")
+        print(hint)
+        return 1
     print(f"项目：{root}")
     print(f"整目录移动 {sum(1 for _, _, k in pl['moves'] if k == '整目录')} 项 · "
           f"内容并入 {sum(1 for _, _, k in pl['moves'] if k == '内容并入')} 项 · "
@@ -254,9 +314,9 @@ def run(root: Path, apply_it: bool):
         "before_files": len(before), "after_files": len(after),
         "moved": done, "unmatched_after": lost, "missing_before": dict(old_hash - new_hash),
     }
-    (root / "02_项目/_迁移报告.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8", newline="\n")
+    with (root / "02_项目/_迁移报告.json").open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(report, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
 
     print(f"\n已迁移 → 备份目录 {backup.name}/")
     print(f"文件数 迁移前 {len(before)} / 迁移后 {len(after)}")
@@ -266,6 +326,7 @@ def run(root: Path, apply_it: bool):
     print("核对：迁移后每个文件的内容哈希都能在迁移前清单里找到")
     # studio.json 的 layout 字段无需改——形态仍由 form=short 标识，目录由骨架识别
     print("\n下一步：python scripts/studio.py status .")
+    print(hint)
     return 0
 
 
@@ -318,8 +379,7 @@ def selftest():
         assert (root / "03_脚本" / "脚本.md").read_text(encoding="utf-8").startswith("# 脚本")
         assert (root / "04_分镜" / "视频段" / "段01.mp4").read_bytes() == b"vid1"
         # 旧目录名已不存在（空壳也进了备份）
-        old_names = [o for o, _n in DIR_MAP] + [o for o, _n, _e in CONTENT_MAP]
-        for old in old_names:
+        for old in OLD_NAMES:
             assert not (root / old).is_dir(), f"旧目录残留：{old}"
         # 用不上的目录进备份，未删除
         baks = list(root.glob("02_项目/history/_迁移备份-*"))
@@ -390,7 +450,7 @@ def main():
     if not args.project:
         ap.print_help()
         return 2
-    return run(Path(args.project).resolve(), args.apply)
+    return run(Path(args.project).absolute(), args.apply)
 
 
 if __name__ == "__main__":

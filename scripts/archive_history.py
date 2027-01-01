@@ -1,23 +1,20 @@
 # -*- coding: utf-8 -*-
 """文档归档到 history（ai-short-drama-studio 技能）。
 
-用途：`SKILL.md` 的修订模式写着「旧版移 00_project/history/」，但这条一直是
-纸面规定——`init_project.py` 只建了目录，没有任何脚本往里搬文件。
-
-补上这一层，并采用 huobao 的两条实用约束：
-  - 每类型最多保留 10 条快照
+短剧与短视频共用归档工具，按作品内的相对路径分开不同来源的同名稿件。
+  - 每个源文件最多保留 10 条近期快照
   - 内容与上一条完全一致则跳过（不制造噪音快照）
 
 用法：
   python scripts/archive_history.py <项目目录> <待归档文件>            # 干跑
   python scripts/archive_history.py <项目目录> <待归档文件> --apply    # 执行
   python scripts/archive_history.py <项目目录> --list                 # 看现有快照
-  python scripts/archive_history.py selftest
+  python scripts/archive_history.py --selftest
 
 归档规则：
   1 目标文件必须存在且非空
-  2 与同类型最新快照内容一致 → 跳过（不产生重复快照）
-  3 归档路径：<项目>/02_项目文档/history/<类型>/<原文件名>.bak-YYYYMMDD-HHMMSS
+  2 与该文件最新快照内容一致 → 跳过（不产生重复快照）
+  3 归档路径：<管理目录>/history/快照/<相对路径>.bak-<时间戳>
   4 超过 10 条 → 淘汰最旧的（移到 history/_pruned/，不删）
   5 原文件保留不动（归档是复制，不是移动——修订模式要能继续在原位改）
 
@@ -25,20 +22,27 @@
 """
 import argparse
 import hashlib
-import json
+import os
+import re
 import shutil
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
-MAX_KEEP = 10            # 每类型最多保留快照数
+if __package__:
+    from .state_io import project_folder
+else:
+    from state_io import project_folder
+
+MAX_KEEP = 10
 HISTORY_DIRNAME = "history"
 PRUNED = "_pruned"
+SNAPSHOTS = "快照"
 
 
 def now_stamp():
-    return datetime.now().strftime("%Y%m%d-%H%M%S")
+    return datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 
 
 def sha256_file(p: Path):
@@ -49,28 +53,52 @@ def sha256_file(p: Path):
     return h.hexdigest()
 
 
+def _check_dir(root: Path, folder: Path):
+    for part in folder.relative_to(root).parts:
+        root = root / part
+        if (root.is_symlink() or getattr(root, "is_junction", lambda: False)()
+                or os.path.lexists(root) and not root.is_dir()):
+            raise ValueError(f"归档路径必须是普通目录：{root}")
+    return folder
+
+
 def history_root(project: Path):
-    """项目文档目录 → 其下 history/。兼容带序与不带序两种命名。"""
-    for name in ("02_项目文档", "00_project", "项目文档"):
-        d = project / name
-        if d.is_dir():
-            return d / HISTORY_DIRNAME
-    # 都没有时按新命名建
-    return project / "02_项目文档" / HISTORY_DIRNAME
+    """控制区不混建。旧工程沿用本来的管理目录，v2 不引入 v3 识别标记。"""
+    folder = project_folder(project)
+    if folder is None:
+        for name, script in (("02_项目", "03_脚本"), ("02_项目文档", "04_剧本"),
+                             ("00_项目文档", "02_剧本"), ("项目文档", "剧本"), ("00_project", "02_script")):
+            if (project / name).is_dir() or (project / script).is_dir():
+                folder = project / name
+                break
+        else:
+            v2 = any(re.fullmatch(r"第\d+集", p.name) and p.is_dir() for p in project.glob("第*集"))
+            folder = project if v2 else project / "02_项目文档"
+    return _check_dir(project, folder / HISTORY_DIRNAME)
 
 
-def type_dir(hroot: Path, src: Path):
-    """按父目录名 + 扩展名分类，避免所有快照混在一起。"""
-    kind = src.parent.name or "root"
-    return hroot / f"{kind}-{src.suffix.lstrip('.') or 'file'}"
+def type_dir(hroot: Path, src: Path, *, project=None):
+    """分集剧本、提示词可能同名，保留源文件在作品内的目录层次。"""
+    root = (project or hroot.parent.parent).resolve()
+    parent = src.parent.resolve()
+    try:
+        relative = parent.relative_to(root)
+    except ValueError:
+        # 旧用法允许明确指定项目以外的稿件，归档路径不可向上穿出作品。
+        relative = Path("_外部") / hashlib.sha256(os.fsencode(parent)).hexdigest()[:16]
+    if any(part.casefold().endswith("云端ai key") for part in parent.parts):
+        raise ValueError("不能归档云端密钥目录中的文件")
+    if parent.is_relative_to(hroot.resolve()):
+        raise ValueError("不能重复归档历史文件")
+    return _check_dir(hroot, hroot / SNAPSHOTS / relative)
 
 
 def existing_snaps(d: Path, fname: str):
-    """同类型里属于同一原文件的快照，按时间升序。"""
+    """只认完整的快照名，防止与文件名本身带 .bak- 的其他稿件混合轮转。"""
     if not d.is_dir():
         return []
-    pat = f"{fname}.bak-"
-    return sorted([p for p in d.iterdir() if p.is_file() and p.name.startswith(pat)],
+    pattern = re.compile(re.escape(fname) + r"\.bak-\d{8}-\d{6}(?:-\d+){0,2}")
+    return sorted([p for p in d.iterdir() if pattern.fullmatch(p.name) and p.is_file() and not p.is_symlink()],
                   key=lambda p: p.name)
 
 
@@ -86,71 +114,76 @@ def cmd_list(project: Path):
         print(f"无 history 目录：{hroot}")
         return 0
     total = 0
-    for d in sorted(p for p in hroot.iterdir() if p.is_dir() and p.name != PRUNED):
-        snaps = [p for p in d.iterdir() if p.is_file()]
+    for directory, dirs, files in os.walk(hroot):
+        d = Path(directory)
+        # 旧的按类型分类的快照仍可查看。迁移备份、淘汰目录不计入近期快照。
+        dirs[:] = sorted(name for name in dirs if not (d == hroot and (name == PRUNED or name.startswith("_迁移备份")))
+                         and not (d / name).is_symlink() and not getattr(d / name, "is_junction", lambda: False)())
+        snaps = sorted(name for name in files if ".bak-" in name)
         if not snaps:
             continue
-        print(f"\n{d.name}（{len(snaps)} 条）")
-        for s in sorted(snaps, key=lambda x: x.name):
-            print(f"   {s.name}")
+        print(f"\n{d.relative_to(hroot)}（{len(snaps)} 条）")
+        for name in snaps:
+            print(f"   {name}")
         total += len(snaps)
     print(f"\n共 {total} 条快照")
     return 0
 
 
-def cmd_archive(project: Path, src: Path, apply: bool):
-    if not src.is_file():
-        print(f"文件不存在：{src}")
-        return 2
-    if src.stat().st_size == 0:
-        print(f"拒绝归档空文件：{src}")
-        return 1
-
+def backup_file(project: Path, src: Path, *, apply=True, verbose=False):
+    """返回新建或复用的备份路径。备份失败时抛错，调用方不得覆盖源文件。"""
+    if not project.is_dir() or src.is_symlink() or not src.is_file() or not src.stat().st_size:
+        raise ValueError(f"需提供已有项目目录和非空普通文件：{src}")
     hroot = history_root(project)
-    d = type_dir(hroot, src)
+    d = type_dir(hroot, src, project=project)
     snaps = existing_snaps(d, src.name)
-
     cur_sha = sha256_file(src)
     prev_sha = latest_sha(snaps)
     if prev_sha and cur_sha == prev_sha:
-        print(f"跳过：{src.name} 与最新快照内容一致（{cur_sha[:12]}…），不制造重复快照")
-        return 0
+        if verbose:
+            print(f"跳过：与最新快照一致 {snaps[-1]}")
+        return snaps[-1]
 
-    dst = d / f"{src.name}.bak-{now_stamp()}"
+    pdir = _check_dir(hroot, hroot / PRUNED / d.relative_to(hroot / SNAPSHOTS))
+    name = f"{src.name}.bak-{now_stamp()}"
+    dst = d / name
     n = 1
-    while dst.exists():
-        dst = d / f"{src.name}.bak-{now_stamp()}-{n}"
+    while os.path.lexists(dst) or os.path.lexists(pdir / dst.name):
+        dst = d / f"{name}-{n:06d}"
         n += 1
-
-    print(f"归档：{src.name}")
-    print(f"  来源 sha256 {cur_sha[:16]}…")
-    print(f"  目标 {dst}")
-    print(f"  同类型现有 {len(snaps)} 条，归档后 {len(snaps) + 1} 条（上限 {MAX_KEEP}）")
-
-    to_prune = []
-    if len(snaps) + 1 > MAX_KEEP:
-        overflow = len(snaps) + 1 - MAX_KEEP
-        to_prune = snaps[:overflow]
-        print(f"  超出上限，需淘汰最旧 {overflow} 条 → 移到 {PRUNED}/")
-        for p in to_prune:
-            print(f"    - {p.name}")
-
+    to_prune = snaps[:max(0, len(snaps) + 1 - MAX_KEEP)]
+    for p in to_prune:
+        if os.path.lexists(pdir / p.name):
+            raise ValueError(f"已有同名历史记录，拒绝覆盖：{pdir / p.name}")
+    if verbose:
+        print(f"归档：{src} → {dst}\n  来源 sha256 {cur_sha[:16]}…")
+        if to_prune:
+            print(f"  超出上限，移走最旧 {len(to_prune)} 条 → {pdir}")
     if not apply:
-        print("\n干跑：加 --apply 执行（复制，不移动原文件）")
-        return 0
-
+        return dst
     d.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    print(f"\n已归档 → {dst}")
-
+    with src.open("rb") as source, dst.open("xb") as target:
+        shutil.copyfileobj(source, target)
+    if sha256_file(dst) != cur_sha:
+        raise ValueError(f"归档后核对失败，请保留原件并检查：{dst}")
+    shutil.copystat(src, dst)
     if to_prune:
-        pdir = hroot / PRUNED
         pdir.mkdir(parents=True, exist_ok=True)
         for p in to_prune:
             shutil.move(str(p), str(pdir / p.name))
-        print(f"已淘汰 {len(to_prune)} 条 → {pdir}（移动不是删除）")
+    return dst
 
-    print("原文件保留在原位（归档是复制，修订可继续在原位改）。")
+
+def cmd_archive(project: Path, src: Path, apply: bool):
+    try:
+        if src.is_file() and not src.stat().st_size:
+            print(f"拒绝归档空文件：{src}")
+            return 1
+        backup_file(project, src, apply=apply, verbose=True)
+    except (OSError, ValueError) as e:
+        print(str(e))
+        return 2
+    print("原文件保留在原位。" if apply else "干跑：加 --apply 执行（复制，不移动原文件）")
     return 0
 
 
@@ -173,7 +206,11 @@ def main():
         print(f"项目目录不存在：{project}")
         return 2
     if args.list:
-        return cmd_list(project)
+        try:
+            return cmd_list(project)
+        except (OSError, ValueError) as e:
+            print(str(e))
+            return 2
     if not args.file:
         ap.print_help()
         return 2
@@ -215,7 +252,7 @@ def selftest():
         assert len(live) == MAX_KEEP, f"应保留 {MAX_KEEP} 条，实际 {len(live)}"
         pruned = hroot / PRUNED
         assert pruned.is_dir(), "应有淘汰目录"
-        assert len([p for p in pruned.iterdir() if p.is_file()]) >= 2, "淘汰的应移走"
+        assert len([p for p in pruned.rglob("*") if p.is_file()]) >= 2, "淘汰的应移走"
 
         # 5 空文件拒绝
         empty = doc / "空的.md"

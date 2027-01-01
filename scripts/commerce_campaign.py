@@ -266,8 +266,7 @@ def _reused_outputs(base, plan, result, shared):
 
 
 def _make_draft(base, dest, cfg, plan, script, shared, mark, reuse):
-    for name in (*studio.SHORT_TOP_DIRS, "02_项目/history", "04_分镜/成片", "04_分镜/审核",
-                 "04_分镜/视频段", "04_分镜/废弃", META):
+    for name in (*studio.project_directories("short"), META):
         (dest / name).mkdir(parents=True, exist_ok=True)
     for name, digest in shared.items():
         file = dest / name

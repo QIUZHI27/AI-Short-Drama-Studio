@@ -155,8 +155,10 @@ elif rc in (0, 1):
 
 | 脚本 | `--json` | 说明 |
 |---|---|---|
-| `studio.py route` | 默认 | `read_only=true` 时 `command` 为只读参数数组，查询不会建档。遇到需要澄清的范围返回 `action=clarify` 并退出 2 |
+| `studio.py route` | 默认 | 全程只读。新作品无路径时 `next_step=ask_root` 并给出 `question`。路径明确时 `next_step=prepare` 并给出 `prepare` 数组。已有作品查询按 `read_only=true` 的 `command` 执行。范围有歧义时返回 `action=clarify` 并退出 2 |
+| `studio.py prepare` | 有 | [目录和素材投放](project-files.md)。首次只建目录，核对后返回 `directories`、新增数量 `created` 和 `guide[]`（说明 `label`、绝对路径 `path`、相对路径 `relative`、文件数 `count`）。短剧 `--episodes` 支持 1 至 1000 集，防止集数误输导致创建大量目录。`--materials ready/none/provided` 仅复核，按 `next_step` 继续。只有 `verify_materials` 给出建档参数数组 `init`。退出 0 表示目录核对成功，素材内容、授权和用途另行核对。目录冲突、参数错误退出 2 |
 | `studio.py status` | 有 | 十段或复刻七步，`next` 为生产阶段，`guide` 为接续动作。`--episode N` 设置 `focus_episode`，`--brief --json` 只返回识别字段与 `guide` |
+| `studio.py files` | 有 | [作品文件管理](project-files.md)。默认只读盘点，`--apply` 才按本次检查的 `moves` 归类。`review` 和 `duplicates` 需逐项核对。盘点发现 `conflicts` 时退出 1，整批不移动。不支持的布局或参数错误退出 2 |
 | `studio.py board` | 无 | 默认不运行机检。`--check` 和 `--require-review` 失败也生成看板并退出 1。复刻使用外部审核，前者仅展示进度，后者退出 2 |
 | `dual_review.py` | 有 | `--json` 和 `--no-write` 都不写页面。单集摘要包含 `segments/whole/ready/gaps/out`，`--all --json` 返回 `ready/out/episodes[]`，每集有 `episode` 和单集摘要。`ready` 只统计两轨是否有文件。缺轨退出 1，输出冲突、目录错误或误用复刻根退出 2 |
 | `commerce.py` 全部子命令 | 有 | [单品带货](commerce-video.md)。`check --stage script/generate/render/release/auto` 任选一个阶段。按 `ok` 和 `state` 判定，`ready` 仅指所选阶段。写入命令缺省预览，传 `--apply` 才写入。未通过或待批准退出 1，参数错误退出 2 |
@@ -180,11 +182,12 @@ elif rc in (0, 1):
 | `blind_review.py prepare/vote/report` | 有 | 生成双片对照、登记偏好、统计分组胜负。仅前两项写入本地评测目录 |
 | `estimate_cost.py` | 有 | 出片积分估算 |
 | `measure_ref.py probe/diff` | 有 | 参考片与成片同一把尺测量 |
-| `novel_index.py index/candidates` | 有 | 原著结构索引 / 分集建议 |
+| `novel_index.py candidates` | 有 | 读取作品的原著主索引，生成分集区间建议 |
+| `cleanup_guard.py` | 有 | `--json` 始终只读，返回 `movable`、`hazards`、`skipped` 和 `applied=false`。执行移动时单用 `--apply` |
 
 ### 无 `--json`（纯人类可读或纯写盘）
 
-`init_project.py` / `make_grid.py` / `concat_clips.py` / `trim_clips.py` / `gen_script.py` / `archive_old_docx.py` / `fix_table_pagination.py` / `style_code_blocks.py` / `sync_entity.py` / `check_double_root.py` / `gen_scene_sheet.py`。
+`init_project.py` / `make_grid.py` / `concat_clips.py` / `trim_clips.py` / `gen_script.py` / `archive_old_docx.py` / `fix_table_pagination.py` / `style_code_blocks.py` / `sync_entity.py` / `check_double_root.py` / `gen_scene_sheet.py` / `novel_index.py index` / `archive_history.py` / `input_freeze.py`。
 
 这些是「做一件事」而非「查一件事」的脚本，agent 只需判退出码，不需要解析输出。需要机读进度时读它们落盘的产物文件。
 
@@ -200,6 +203,7 @@ elif rc in (0, 1):
 ## 六、已知的语义特殊性
 
 - `status` 的 `guide` 包含 `kind`、`stage`、`title`、`reason`、`target`、`argv`，分集动作另有 `episode`。`target` 相对作品根，`argv` 含实际本机路径，请按参数数组运行。`episodes_detail[].step` 保留各集建议。待回执或异常台账优先于分集工作，`next=null` 只表示没有更后面的制作阶段，不能据此判定验收通过。
+- `studio.py files 作品 --json` 用于中文独立布局，执行归类前须补齐管理、剧本或脚本、分镜分区。`ok=true` 表示没有阻断冲突，仍需看 `review` 和 `duplicates`。检查 `moves[].action` 区分归位和留档，`applied=true` 时按 `receipt` 找到本次移动记录。`--json` 可与 `--apply` 同用。
 - 复刻 `check --json` 返回 `skipped=true`、`ok=null`，不会运行十段机检。看板只保留文件位置、状态、规则和提示等摘要，导出前仍应检查片名和文件名是否适合分享。
 
 ### 提示词与同源检查

@@ -77,12 +77,8 @@ def collect_assets(assets_dir):
     if not d.is_dir():
         return None
     out = {}
-    for f in sorted(d.iterdir()):
-        if f.is_file() and f.suffix.lower() in ASSET_EXTS:
-            out.setdefault(f.stem, f)
-    for f in sorted(d.rglob("*")):
-        if f.is_file() and f.suffix.lower() in ASSET_EXTS and f.parent != d:
-            out.setdefault(f.stem, f)
+    for f in source_files(d, tuple(ASSET_EXTS)):
+        out.setdefault(f.stem, f)
     return out
 
 

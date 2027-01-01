@@ -18,17 +18,19 @@
 ## 一、目录结构
 
 ```
-07_分镜/                          ← 每集一个，如 07_分镜/第1集/
-├── _ledger.json                  ★ 账本：每段版本链 + 审核结论（唯一审计入口）
+07_分镜/第1集/                   短视频对应 04_分镜/
+├── _ledger.json                 每段版本、审核结论和采用记录
+├── _inputs.json                 生成前冻结的资产与镜头指纹
 ├── 视频段/                      ★ 生成落地区，扁平存放
-│   ├── 段01_v001.mp4            第 1 段第 1 版
+│   ├── _manifest.json           本批次视频清单
 │   ├── 段01_v002.mp4            第 1 段第 2 版（当前采用）
 │   ├── 段02_v001.mp4
 │   └── ...
-├── 废弃/                        ★ 废弃版本隔离区（只移不删，见第六节）
+├── 废弃/                        弃用版本隔离区（见第四节）
 │   └── 20261205/                按归档日期分目录
 │       ├── 段01_v001.mp4
 │       └── 废弃清单.md          移入原因与账本对照
+├── 音频/BGM/                    配乐，其他声音素材放音频目录
 ├── 首帧/
 │   ├── 段01/
 │   │   ├── 候选1.png            生成的首帧候选
@@ -36,10 +38,14 @@
 │   │   └── 定稿.png             人工选中的那张（账本 first_frame 指向它）
 │   └── 段02/
 ├── 审核/
+│   ├── .gate-log.jsonl          分镜校验日志
+│   ├── _qa底账_视频段_日期.md    接缝与同源检查
 │   └── 双轨审核.html            ★ 整片轨 + 逐段轨的合并入口页（dual_review.py 生成）
 └── 成片/
-    └── 第1集_成片.mp4           只用「已通过」的段拼接
+    └── 第1集_成片_v001.mp4      只用已审核采用的片段拼接
 ```
+
+新项目的 `validate_storyboard.py` 默认把日志和锁放入本集或本片的 `审核/`。分镜旁已有 `.gate-log.jsonl` 时继续原位追加。两处并存时用 `--log-file` 指定，单次不写日志可用 `--no-log`。`qa_batch.py` 的 Markdown 底账也存入 `审核/`，同日重跑自动加序号。独立目录保留原来的就地输出方式。
 
 **多集形态（短剧）的层级**：上表每集一份，另外在 `07_分镜/审核/` 放一个总入口：
 
@@ -76,8 +82,10 @@
 ### 约定 2：首帧先于视频，每段独立目录
 
 ```
-首帧/段01/候选1.png ~ 候选4.png  →  人工选一张 →  复制为 定稿.png
+首帧/段01/候选1.png ~ 候选4.png  →  人工选一张 →  账本 first_frame 引用选中的文件
 ```
+
+如需固定名称，在登记前将选中项改名为 `定稿.png`。已有账本、回执或页面引用时保留原路径。相邻镜头共用同一张衔接帧时，两个镜头引用同一文件。
 
 候选数按镜头重要性分配：关键镜头（情绪峰值/反转）4 张，标准镜头 1–2 张，过渡镜头 1 张。**没定首帧不许生成视频**——首帧锁构图，不定就是把构图交给随机。
 
@@ -127,18 +135,20 @@
 ### 步骤 4：全部通过才拼接成片
 
 ```bash
-# 前置检查：所有段 gate.decision 都是 approved
-python scripts/qa_batch.py 07_分镜/        # 接缝量化 + 同源核对
-python scripts/trim_clips.py 07_分镜/视频段  # 裁整拍（可选）
-python scripts/concat_clips.py 07_分镜/视频段 --apply
+# 短剧第 1 集示例。短片将 作品/07_分镜/第1集 换为 作品/04_分镜
+python scripts/ledger_check.py "作品/07_分镜/第1集"
+python scripts/qa_batch.py "作品/07_分镜/第1集/视频段"
+python scripts/concat_clips.py "作品/07_分镜/第1集/视频段"
 ```
+
+`qa_batch.py` 至少需要两段，参检范围须与清单一致。拼接先核对预览，再加 `--apply`。如需裁整拍，先用 `trim_clips.py` 预览并按需执行，拼接输入改为 `视频段/裁切_5s/`，避免把原片和裁切版混用。
 
 **拼接前必须满足**：
 - 每段 `gate.decision == "approved"`
 - 每段 `current.path` 指向的文件存在且 sha256 匹配
 - 相邻段的 `prompt_sha256` 属于同一批（混源是接缝跳的主因）
 
-任一条不满足，`concat_clips` 会拒绝执行（exit 3），不产出半成品。
+按上面的顺序核对账本和清单。有集级账本时，`concat_clips.py` 按 `adopted` 文件名筛选，缺少采用片段时默认退出 3。没有账本的旧工程按目录匹配，需人工确认每一段的版本。
 
 ## 四、废弃分段怎么处理
 
@@ -160,18 +170,16 @@ python scripts/concat_clips.py 07_分镜/视频段 --apply
 | **整段作废**（分镜改了、这段不要了） | 账本 `gate.decision: "revise"` 且该段未进任何成片 | 移入 `废弃/<日期>/`，账本 `gate.note` 写明「分镜变更作废」 |
 | **审核反复不过、决定放弃该方案** | 连续 3 版 `visual_review: "reject"` 且用户确认放弃 | 移入 `废弃/<日期>/`，账本 `gate.decision: "abandoned"` |
 
-### 什么时候可以真删
+### 清理前先核对，移入暂存区
 
-只有一种情况：**成片已经交付且用户确认不再回改**。
-
-此时可以整批清理 `废弃/` 下超过 30 天的目录，但**前提是先跑核对**：
+成片交付且用户确认不再回改后，按集或单片核对 `废弃/`。先查账本中的 `current`、`adopted` 和 `versions[].archived`，再复核成片清单、历史回执和页面中的文件引用。默认只考虑归档满 30 天的 MP4。
 
 ```bash
-# 删除前必须确认：废弃区里没有任何文件被账本 current 或成片引用
-python scripts/manifest.py verify 07_分镜/
+python scripts/cleanup_guard.py "作品/07_分镜/第1集" --json
+python scripts/cleanup_guard.py "作品/04_分镜" --json
 ```
 
-核对通过才删。删完立刻用 `git commit` 记住这次清理（若项目在版本控制下），否则失去了「何时删了什么」的记录。
+两条命令按作品形态选一条。`--json` 始终只读。检查 `movable`、`hazards` 与 `skipped`，确认后将 `--json` 换成 `--apply` 才移动。短剧暂存在 `02_项目文档/history/_cleanup_held/第N集/日期/`，短片在 `02_项目/history/_cleanup_held/日期/`。同日多次操作分批保存，每批附 `清理底账.md`。旧布局沿用原有暂存位置。移动后按底账核对来源和去向，删除须另行确认。
 
 ### 废弃清单
 
@@ -222,12 +230,12 @@ python scripts/manifest.py verify 07_分镜/
 
 ```bash
 # 短视频 / 单集：直接给分镜目录
-python scripts/dual_review.py 04_分镜/     # 短视频
-python scripts/dual_review.py 07_分镜/第1集/  # 短剧单集
-# 短剧多集：给 07_分镜 加 --all，每集一页 + 根目录总入口页
-python scripts/dual_review.py 07_分镜/ --all
+python scripts/dual_review.py "作品/04_分镜"
+python scripts/dual_review.py "作品/07_分镜/第1集"
+# 短剧多集：每集一页，总入口放 07_分镜/审核/
+python scripts/dual_review.py "作品/07_分镜" --all
 # 机读
-python scripts/dual_review.py 07_分镜/ --all --json
+python scripts/dual_review.py "作品/07_分镜" --all --json
 ```
 
 两轨共用播放器，先选整片，再逐段核对。可切倍速、重播或“打开原片”。“上一条”和“下一条”在当前筛选里移动。焦点在页面空白处时，`Shift + ← / →` 也能切换，播放器和输入框保留原生按键。禁用脚本时，点文件名直接打开本地视频。
@@ -241,10 +249,10 @@ python scripts/dual_review.py 07_分镜/ --all --json
 ### 整片轨的量化辅助
 
 ```bash
-python scripts/qa_batch.py 07_分镜/成片/
+python scripts/check_seams.py --video "作品/07_分镜/第1集/成片/第1集_成片_v001.mp4" --cuts 5.088,10.176
 ```
 
-输出六项指标：SSIM、Δ亮度、Δ色相、Δ饱和、运动持续性、黑场。这些只做**粗筛**——量化通过不等于内容对，最终仍需人真看。
+示例切点以秒计，替换为该版实际拼接位置。检查单个成片时在同一个文件的各切点前后取样，避免将不同版本当作相邻片段比较。最终仍需逐处回看。
 
 ## 六、账本字段速查
 
@@ -292,7 +300,9 @@ python scripts/qa_batch.py 07_分镜/成片/
 | `scripts/ledger_check.py` | 八条判据 L1–L8 校验账本自洽（帧/时长/current/adopted/gate/首帧/归档） | `studio.py status` 内置 `ledger_overview`；CI 可单独跑 |
 | `scripts/cleanup_guard.py` | 废弃区清理自保，C1–C5 五条，危险时**停手不动** | 人工按需跑，加 `--apply` 才移动 |
 | `scripts/input_freeze.py` | 生成前冻结资产 sha256，执行时校验变化 | 生成前 `freeze`，提交前 `check` |
-| `scripts/archive_history.py` | 文档归档到 `history/`，每类型上限 10 条、内容相同跳过 | 修订前跑 `--apply` |
+| `scripts/archive_history.py` | 按源文件相对路径归档，每份保留 10 条近期快照，内容与最新快照相同就复用 | 修订前先预览，核对后加 `--apply` |
+
+新工程的文档快照、`migrate_storyboard.py --apply` 默认备份和重新冻结前的旧 `_inputs.json`，都归入管理目录的 `history/快照/<源文件相对路径>.bak-时间戳`。超出上限的旧版按相同相对路径移至 `history/_pruned/`。冻结内容未变时沿用现有记录。旧布局和独立分镜的迁移、重冻备份仍在原文件旁。
 
 ### adopted 层语义（关键）
 

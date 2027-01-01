@@ -87,7 +87,7 @@
 
 ## 七、审查记录的格式
 
-新短片审查记录写在 `02_项目/_reviews/本片.md`，短剧及已有根部记录的旧工程沿用 `<项目>/_reviews/<范围或集号>.md`，格式固定，由 `scripts/review_check.py` 机检：
+新短剧的审查记录写在 `02_项目文档/_reviews/<范围或集号>.md`，新短片写在 `02_项目/_reviews/本片.md`。旧工程已有根级 `_reviews/` 时沿用原位。按下方格式填写后，用 `scripts/review_check.py` 检查。
 
 ```markdown
 # 审查记录 · 第1集

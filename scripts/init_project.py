@@ -2,21 +2,8 @@
 # -*- coding: utf-8 -*-
 """多集项目脚手架（ai-short-drama-studio 技能）。
 
-一键生成多集短剧项目的七目录标准结构：
-    <项目>/
-      00_project/        brief.md / project-status.md / routing.md / history/
-      00_inbox/
-      01_story/          第N集/treatment.md（分场大纲）
-      02_script/         第N集/剧本.md
-      03_assets/         全剧共用素材（文件名 = @ 引用名）
-      04_performance/    第N集/acting-v01.md
-      05_shots/          第N集/{sb.json, 视频段/, 成片/, 尾帧.md}
-      06_prompts/        第N集/cinedance-v01.md
-      场景板/
-
-幂等：已存在的目录/文件不覆盖、不重建，重复运行为安全空操作。
-studio.py 的 init 已覆盖同一套骨架并额外写 studio.json；本脚本保留给
-只要空目录、不要配置文件的场景。
+短剧按 11 个顶层目录建档。所有阶段路径、剧本与尾帧模板均复用 studio.py。
+保留本入口用于仅建立骨架，无需 studio.json 与控制文档的场景。
 
 用法:
     python init_project.py <项目目录> [--episodes N]
@@ -28,81 +15,32 @@ import sys
 import tempfile
 from pathlib import Path
 
-# 七目录 + 场景板：集级子目录只在这几个阶段目录下建。
-# 2026-12-05 起用中文目录名；旧英文名由 studio.py 的 resolve_layout 兼容读取。
-TOP_DIRS = ("02_项目文档", "01_原始素材投放区", "03_故事", "04_剧本", "05_资产",
-            "06_表演", "07_分镜", "08_提示词", "09_场景板", "10_发布", "11_云端AI key")
-# 云端 Key 空文件（2026-12-06）：与复刻形态 08_云端AI key/ 同名，不覆盖已有内容
-CLOUD_KEY_FILES = ("api_key_RH 国内站.txt", "api_key_RH 国外站 .txt",
-                   "api_key_chenyu.txt", "api_key_zzai.txt")
-PER_EPISODE_DIRS = ("03_故事", "04_剧本", "06_表演", "07_分镜", "08_提示词")
-# 旧英文目录名，仅供 selftest 的兼容断言与老项目识别使用
-TOP_DIRS_EN = ("00_project", "00_inbox", "01_story", "02_script", "03_assets",
-               "04_performance", "05_shots", "06_prompts", "场景板")
+if __package__:
+    from . import studio
+else:
+    import studio
 
-EPISODE_TEMPLATE = """# 第{ep}集 剧本
-
-（本集剧本：按剧情节点切分，每集有独立的钩子与收尾。出场角色/场景用 @ 引用名。）
-"""
-
-TAIL_TEMPLATE = """# 第{ep}集 尾帧描述
-
-（本集成片末帧画面一句话描述，供下一集首镜衔接引用。）
-"""
+TOP_DIRS = studio.DRAMA_TOP_DIRS
 
 
 def init_project(root, episodes):
-    root = Path(root)
-    created, skipped = [], []
-
-    def ensure(p):
-        p = Path(p)
-        if p.exists():
-            skipped.append(str(p))
-            return False
-        p.mkdir(parents=True, exist_ok=True)
-        created.append(str(p))
-        return True
-
-    def ensure_file(p, content):
-        p = Path(p)
-        if p.exists():
-            skipped.append(str(p))
-            return
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8", newline="\n")
-        created.append(str(p))
-
-    ensure(root)
-    for name in TOP_DIRS:
-        ensure(root / name)
-    ensure(root / "02_项目文档" / "history")
-    # 云端 Key 四个空文件：已存在则跳过，保护用户已填内容
-    for kname in CLOUD_KEY_FILES:
-        ensure_file(root / "11_云端AI key" / kname, "")
-    for ep in range(1, episodes + 1):
-        for name in PER_EPISODE_DIRS:
-            ensure(root / name / f"第{ep}集")
-        shots = root / "07_分镜" / f"第{ep}集"
-        ensure(shots / "视频段")
-        ensure(shots / "成片")
-        # 音频四轨（2026-12-06）：与视频段同序号前缀，便于逐段配对
-        ensure(shots / "音频")
-        ensure(shots / "音频" / "BGM")
-        # 审核 / 废弃 / 首帧 / 场景板（2026-12-06 补齐）：双轨审核页、废弃隔离区、
-        # 首帧候选、场景单必须有落点，否则规范无处执行（复刻形态有 04_审核，这里对齐）
-        ensure(shots / "审核")
-        ensure(shots / "废弃")
-        ensure(shots / "首帧")
-        ensure(shots / "场景板")
-        ensure_file(root / "04_剧本" / f"第{ep}集" / "剧本.md",
-                    EPISODE_TEMPLATE.format(ep=ep))
-        ensure_file(shots / "尾帧.md", TAIL_TEMPLATE.format(ep=ep))
-
-    print(f"项目：{root}")
-    print(f"创建 {len(created)} 项，跳过（已存在）{len(skipped)} 项：")
-    for c in created:
-        print(f"  + {Path(c).relative_to(root) if Path(c) != root else '.'}")
+    root = Path(root).resolve()
+    try:
+        if episodes < 1:
+            raise ValueError("集数须为正")
+        existing = studio.project_form(root)
+        if existing and existing != "drama":
+            raise ValueError(f"已有 {existing} 项目，禁止混建短剧")
+        if existing:
+            cfg = studio.load_config(root)
+            if studio.detect_layout(root, cfg) != "v3" or studio.resolve_layout(root, cfg) != studio.LAYOUT_V3:
+                print(f"识别到旧布局，保留原目录和文件：{root}")
+                return 0
+        studio.create_skeleton(root, "drama", episodes)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"短剧目录已就绪：{root}，共检查 {episodes} 集，保留已有文件。")
     return 0
 
 
@@ -111,7 +49,7 @@ def selftest():
         root = Path(tmp) / "我的漫剧"
         rc = init_project(root, 3)
         assert rc == 0
-        # 七目录结构断言
+        # 十一目录结构断言
         for name in TOP_DIRS:
             assert (root / name).is_dir(), name
         assert (root / "02_项目文档" / "history").is_dir()
@@ -138,7 +76,7 @@ def selftest():
         # 扩容：episodes=5 时补建 4/5 集
         init_project(root, 5)
         assert (root / "04_剧本" / "第5集" / "剧本.md").is_file(), "扩容未补建"
-    print("selftest PASS（七目录结构 / 幂等不覆盖 / 扩容补建）")
+    print("selftest PASS（十一目录结构 / 幂等不覆盖 / 扩容补建）")
     return 0
 
 

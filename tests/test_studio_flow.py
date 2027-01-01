@@ -44,12 +44,12 @@ class FlowCase(unittest.TestCase):
 
 class FirstRun(FlowCase):
     def test_intent_boundaries_for_inspection_and_creation(self):
-        for q in ("做一条一分半的开箱视频", "一分二十秒的短片", "十五到三十秒短视频",
+        for q in ("做一条一分半的开箱视频", "一分二十秒的短片",
                   "请给我看一下短视频的检查结果", "帮我查账，不要生成"):
             self.assertEqual(self.plan(q)["action"], "clarify", q)
         for q in ("拍一条讲装修进度的30秒短视频", "拍30秒短片，0-3秒是开头", "做一条半分钟口播"):
-            self.assertEqual(self.plan(q)["init_if_requested"][-2:], ["--target", "30.0"])
-        self.assertEqual(self.plan("剪一条三十秒半的短视频")["init_if_requested"][-1], "30.5")
+            self.assertEqual(self.plan(q)["prepare"][-2:], ["--target", "30.0"])
+        self.assertEqual(self.plan("剪一条三十秒半的短视频")["prepare"][-1], "30.5")
         self.call("init", self.root, "--form", "short", "--target", "18", "--profile", "commerce")
         for q in ("可以发了吗", "帮我查发布授权"):
             plan = self.plan(q)
@@ -70,10 +70,15 @@ class FirstRun(FlowCase):
             ("30.5秒的口播", "--target", "30.5"),
         ):
             with self.subTest(text=text):
-                argv = self.plan(text)["init_if_requested"]
+                argv = self.plan(text)["prepare"]
                 self.assertEqual(argv[argv.index(flag) + 1], value)
-        for text in ("一条九十秒短视频", "做一条零秒口播", "做一条15到30秒短视频",
-                     "拍一条一分二十秒短片", "做零集短剧", "做三到五集短剧"):
+        for text, flag in (("做一条15到30秒短视频", "--target"), ("十五到三十秒短视频", "--target"),
+                           ("做三到五集短剧", "--episodes"), ("做15至30秒带货视频", "--target")):
+            with self.subTest(text=text):
+                self.assertEqual(studio.route_request(text)["next_step"], "ask_root")
+                self.assertNotIn(flag, self.plan(text)["prepare"])
+                self.assertIn("before_init", self.plan(text))
+        for text in ("一条九十秒短视频", "做一条零秒口播", "拍一条一分二十秒短片", "做零集短剧"):
             with self.subTest(text=text):
                 self.assertEqual(self.plan(text)["action"], "clarify")
         self.assertNotIn("init_if_requested", self.plan("改第十二集的剧本"))
@@ -306,7 +311,7 @@ class Handoff(FlowCase):
         output = subprocess.check_output(step["argv"], cwd=self.other).decode("utf-8")
         self.assertIn("S1", output)
         self.assertEqual(before, self.snapshot())
-        with (self.root / "_tasks.jsonl").open("a", encoding="utf-8") as f:
+        with (self.root / "02_项目文档/_tasks.jsonl").open("a", encoding="utf-8") as f:
             f.write("{\n")
         self.assertIn("记录异常", self.call("status", self.root, "--brief"))
 
@@ -442,7 +447,7 @@ class Board(FlowCase):
         self.call("init", self.root, "--episodes", "3")
         self.put("04_剧本/第1集/剧本.md", "# 第1集\n## 钩子\n来信。\n## 收尾\n门开了。")
         self.call("board", self.root, "--check", code=1)
-        page = (self.root / ".studio/board.html").read_text(encoding="utf-8")
+        page = (self.root / "02_项目文档/.studio/board.html").read_text(encoding="utf-8")
         self.assertIn('for="show-repair">待修 2', page)
         self.assertIn('class="ep empty repair" id="ep-2"', page)
         self.assertEqual(page.count("待修 · 剧本结构 S3"), 1)
@@ -456,7 +461,7 @@ class Board(FlowCase):
     def test_long_board_jumps_and_collapses_repeated_locations_without_js(self):
         self.call("init", self.root, "--episodes", "12")
         self.call("board", self.root, "--check", code=1)
-        page = (self.root / ".studio/board.html").read_text(encoding="utf-8")
+        page = (self.root / "02_项目文档/.studio/board.html").read_text(encoding="utf-8")
         self.assertNotIn("<script", page)
         self.assertIn("跳至指定集", page)
         self.assertIn("查看 12 个位置", page)
@@ -507,7 +512,7 @@ class Board(FlowCase):
     def test_default_snapshot_and_safe_output(self):
         self.call("init", self.root, "--episodes", "3", "--title", '剧名</title><script>1</script>')
         self.call("board", self.root)
-        out = self.root / ".studio/board.html"
+        out = self.root / "02_项目文档/.studio/board.html"
         html = out.read_text(encoding="utf-8")
         for key in ("本次未机检", "写一句话梗概", "第3集", "&lt;script&gt;", 'id="episodes"'):
             self.assertIn(key, html)

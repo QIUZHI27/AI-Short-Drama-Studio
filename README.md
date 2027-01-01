@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.7.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.8.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
@@ -52,18 +52,29 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio" --dry
 python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 ```
 
+## 新作品从选择文件夹开始
+
+直接说“我要做短视频”“我要做短剧”或“我要做带货视频”。工作室先请你给出这部作品的完整文件夹路径。可以用一个新路径或已有空文件夹，已经给过路径就会直接使用。
+
+工作室会在这里建好空文件夹，再列出[每类素材的实际投放位置](references/project-files.md)。例如短视频的文案放在 `01_资产/脚本资料/`，短剧原著放在 `01_原始素材投放区/原著/`，带货视频的商品照片放在 `01_资产/商品原图/`。只放已有资料，每份放一次，空缺的可以留着。
+
+回复 **“已放好”** 后，工作室会先核对文件，再补问仍缺的必要信息并建档。也可以回复 **“暂无素材”** 或 **“只用已给内容”**。不用自己创建模板或填写内部表格。建档后，项目说明 `brief.md` 里也能找到各类素材的文件夹链接。
+
 ## 接着做已有作品
 
 在对话中给出作品目录，可以直接说“第 2 集做到哪了”“哪些任务还没回执”或“还有哪些镜头没审”。这些查询只读取现有记录，不发起生成。
 
-以下命令从 v4.5.0 起可用。在技能根目录运行，把 `作品目录` 替换为实际路径。
+在当前源码的技能根目录运行，把 `作品目录` 替换为实际路径。
 
 | 现在想做什么 | 可直接试的命令 | 会看到什么 |
 |---|---|---|
+| 找散落和重复的文件 | `python scripts/studio.py files "作品目录"` | 只读盘点，列出建议去向、相同内容、需人工核对的文件与阻断冲突 |
 | 只看下一步 | `python scripts/studio.py status "作品目录" --brief` | 推荐动作、原因、文件位置与下一条命令 |
 | 专心修第 2 集 | `python scripts/studio.py check "作品目录" --episode 2 --brief` | 本集稿件和清单的失败位置，也会检查共用素材、连续性和任务回执 |
-| 把进度交给同事 | `python scripts/studio.py board "作品目录" --check` | 按命令输出打开看板。新短片在 `02_项目/.studio/board.html`，其他项目默认在 `.studio/board.html`。即使检查失败也会生成看板 |
+| 把进度交给同事 | `python scripts/studio.py board "作品目录" --check` | 按命令输出打开看板。新短片在 `02_项目/.studio/board.html`，新短剧在 `02_项目文档/.studio/board.html`，旧看板沿用原位。即使检查失败也会生成看板 |
 | 定稿前核对 | `python scripts/studio.py board "作品目录" --require-review` | 全项目检查加逐镜验收记录。仅生成本地快照，不会对外发布 |
+
+**整理已有作品。** 新短片的脚本和字幕放在 `03_脚本/`，短剧则放在 `04_剧本/第N集/`。共用素材按引用名复用，台账、配置、看板和历史集中在各自的管理目录。先按[文件归属表](references/project-files.md)核对上面的 `files` 计划。关闭写入程序并备份后，可加 `--apply` 归类可确认的文稿和字幕。内容相同的误放件移入本批历史，保留主片和回执引用，遇到冲突整批不动。
 
 看板是离线快照，作品有改动时请重新生成。短剧、短片按产物显示十段进度。复刻请用 `board "作品目录"` 查看七步记录，`--require-review` 不适用。切片确认、整片与逐片审核仍由用户在外部技能中完成。详见[接续与检查](references/studio-workflow.md#二十段与产物)。
 
@@ -77,11 +88,19 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 
 ## 做一条能核对商品证据的带货短片
 
-在技能根执行以下命令。将“活动/A”替换为技能目录之外的新作品路径。建档后，先按[商品与脚本样例](references/commerce-script.md)补齐商品卡、授权素材、逐句证据和分镜。空模板会列出待补材料。
+手动运行时，在技能根执行以下命令。将“活动/A”替换为用户指定的基准片完整路径，作品放在技能目录外。
 
 ```bash
 python scripts/studio.py route "给这款水杯做两版15秒带货视频"
-python scripts/studio.py init 活动/A --form short --profile commerce --target 15
+python scripts/studio.py route "给这款水杯做两版15秒带货视频" --root 活动/A
+python scripts/studio.py prepare 活动/A --form short --profile commerce --target 15
+```
+
+按提示放好素材后再运行下一条核对命令。确认实际资料后按返回的 `init` 数组建档。工作室按[商品与脚本样例](references/commerce-script.md)整理商品卡、授权素材、逐句证据和分镜，再执行脚本检查。
+
+```bash
+python scripts/studio.py prepare 活动/A --form short --profile commerce --target 15 --materials ready --json
+python scripts/studio.py init 活动/A --from-prepared --form short --profile commerce --target 15
 python scripts/commerce.py check 活动/A --stage script --json
 ```
 

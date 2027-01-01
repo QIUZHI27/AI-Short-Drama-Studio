@@ -96,7 +96,7 @@ def _save(path, entries):
 
 
 def _reference_files(root):
-    """文本沿用检查器的排除目录。素材按其独立的递归扫描范围收集，新增、删除和改名均失效。"""
+    """与引用检查器共用活动文本和素材的扫描范围。"""
     assets = check_refs.asset_dir(root)
     if assets is None:
         raise ValueError("未确认素材目录")
@@ -104,18 +104,8 @@ def _reference_files(root):
         if p.name not in check_refs.NON_TEXT_NAMES:
             yield p
 
-    def fail(exc):
-        raise exc
-
     _regular(assets, directory=True)
-    for folder, dirs, files in os.walk(assets, onerror=fail):
-        for name in sorted(dirs):
-            _regular(Path(folder) / name, directory=True)
-        dirs.sort()
-        for name in sorted(files):
-            p = Path(folder) / name
-            if p.suffix.lower() in check_refs.ASSET_EXTS:
-                yield p
+    yield from state_io.source_files(assets, tuple(check_refs.ASSET_EXTS))
 
 
 def _inputs(root, tool, args):
