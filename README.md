@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.10.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.10.1。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 

@@ -3,7 +3,7 @@ name: ai-short-drama-studio
 description: "AI 短剧与短视频工作室（三形态·短剧/短视频十段、视频复刻七步）：概念→角色→世界观→分场→剧本融合→资产→表演→分镜提示词→出片→后期发布，每段可单独进入也可顺序推进，上游改动只标下游过期。支持小说分集、接力续作、修订某集某场、查询制作进度。安装、代码维护与普通问答不启动制作。用于照原片复刻、视频换人、保留运镜、切镜、一采二采，以及 AI 短剧、漫剧、动态漫、竖屏微短剧、60 秒内短视频、电商带货视频、商品演示、挂车口播、单品多版本与成交复盘、口播脚本、开场钩子、发布文案与标签；提到即梦短剧工作室、Seedance、DreamScript、Anycook、DreamShot、宫格分镜、@素材引用、素材锚点、角色设定卡、画风三层、光影三件套、运镜三参数、多集项目、连续性台账、段缝衔接、转场、视频延长、配音/TTS、人脸审核、审核敏感词、否定约束失效、分镜提示词、关键帧、三层工艺分离、多人戏调度、场景首现、视觉验收、分镜 JSON 校验、参考视频对标、时长预算、字幕封面参数、调色、完播率时使用；出现人脸漂移、角色跨集不像、画风漂移、运镜执行不出、拼接跳帧、口播超时长等故障排障时也用；用户说「只做分镜」「只写提示词」「以我上传的剧本为准」「回到第 8 场改一下」这类单段入口同样适用。AI short-drama and short-video studio (drama, short video, video remake, actor replacement): stage-level entry points, artifact-driven progress, layered rework backflow, spoken-word duration budget, hook taxonomy, publish package, Seedance storyboard prompts, grid storyboard JSON, camera grammar, art-style layers, character sheets, performance craft, action previs, publish diagnostics."
 license: MIT
 metadata:
-  version: 4.10.0
+  version: 4.10.1
 ---
 
 # AI 短剧/短视频工作室（十段弹性路由 · Seedance 出片）
@@ -465,7 +465,7 @@ metadata:
 | `scripts/review_ledger.py`、`scripts/blind_review.py` | 同镜多版可用 `blind_review.py prepare` 在本地匿名对照，`vote` 记录偏好，`report` 按版本汇总。偏好独立于正式验收。实审后用 `review_ledger.py mark` 记结论，`status` 查缺口，`gate` 核对最新回执与成片 |
 | `scripts/review_check.py` | 审查记录格式机检：结论四档自洽、每条有证据、`PROVISIONAL` 必须写明缺什么证据；只查记录是否空壳，不判内容对错 |
 | `scripts/novel_index.py` | 原著结构索引：编码识别、章节切分、情节点带 quote+offset 可回查、分集章节区间建议；用创作词黑名单锁住与 onlyshot-drama 的职责边界 |
-| `scripts/check_skill.py` | 技能自身体检（其余脚本查项目产物，本脚本查技能本体）：front-matter 白名单、name/description 规范、reference 孤儿与死链、脚本索引覆盖、长文 TOC；`--json` 机读 |
+| `scripts/check_skill.py` | 技能自身体检（其余脚本查项目产物，本脚本查技能本体）：front-matter 白名单、name/description 规范、reference 孤儿与死链、脚本索引覆盖、长文 TOC。`--json` 机读，`--strict-k5` 在全文达到 500 行时阻断 |
 | `scripts/migrate_storyboard.py` | 老分镜 JSON 补 `scene_id`（C11 覆盖对账前置）：显式 `--segments` 或 `--infer` 均分（猜测需核对）；默认干跑、`--apply` 写盘并自动备份、`--verify` 只查完整性 |
 | `scripts/migrate_short_layout.py` | 短视频项目从共用七目录迁到独立 7 目录骨架：移动非删除、旧目录落 `02_项目/history/_迁移备份-<时间戳>/`、迁移前计算路径、大小与 SHA-256，迁移后核对内容和份数；幂等（已是新骨架直接跳过）、目标冲突时停手不覆盖；默认预演、`--apply` 执行 |
 | `scripts/add_toc.py` | 维护脚本：给 >100 行的 reference 批量补顶部目录（幂等、`--dry-run` 预演），配套官方「长文应给 TOC」要求 |
@@ -480,6 +480,7 @@ metadata:
 
 ## 更新记录
 
+- **4.10.1**（2027-01-01）精简十段总览，保留阶段表。发版前检查公开版和合并本地定制后的 SKILL.md 篇幅，任一版本达到 500 行即阻断。普通体检仍保留 K5 警告。
 - **4.10.0**（2027-01-01）按片或按集登记送审版本，逐镜校验生成、改稿和审核指纹。交付移动唯一主片，按历史位置索引核对旧回执。支持实拍无图和带货时段审片，修正节拍标题、零镜、前导零和版本号映射。
 - **4.9.0**（2027-01-01）新增项目原位封存、废弃文件隔离、批次校验和恢复，保留片段、成片与双轨审核入口。细分短片、短剧和带货投放目录，建档前检查重复、同名冲突、错投和文件变动。项目说明记录收件清单与用途，接续已有原稿时区分原件与工作稿，空模板不计进度。密钥占位改为按需创建。
 - **4.8.0**（2027-01-01）短视频、短剧和带货视频先选作品文件夹，建好空目录后按实际路径引导投放，核对素材再建档。项目说明保留分类链接。新增 `studio.py files` 盘点散落文件、重复件和位置冲突，确认后可归类并留存移动记录。短剧和短片统一管理配置、账本、看板与历史，旧作品可原位接续。
