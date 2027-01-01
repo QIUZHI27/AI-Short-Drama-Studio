@@ -43,9 +43,11 @@ def episode_step(info, ep, unit, paths, first, needs_assets):
         material_hint = (f"参考图按用途放入 {assets}/角色、{assets}/场景 或 {assets}/道具，"
                          f"实拍原片放入 {rel(paths['inbox'])}/实拍视频。已有素材沿用原位。")
 
+    if ep.get("version_issue"):
+        return _step("video", "核对当前送审版", ep["version_issue"], rel(unit["sbd"]), "review")
     if ep["final"]:
         if short and info.get("delivery_required") and not ep.get("delivery"):
-            return _step("post", "核对整片候选", f"核对整片和逐段审核。通过后将唯一完整版放入 {rel(paths['final'])}/。",
+            return _step("post", "核对整片候选", f"核对整片和逐段审核。通过后用 versions.py deliver 移交唯一完整版至 {rel(paths['final'])}/。",
                          ep["final_dir"], "review")
         if short and not info["publish_files"]:
             return _step("post", "补齐发布包", "已有成片，补封面、文案、标签和评论引导。",

@@ -4,7 +4,7 @@
 用途：记录每段分镜视频的生成信息（提示词版本、参考图、定稿/候选状态），
 供验收前核对「相邻两段是否同源」——混源批次是接缝跳跃的常见结构性来源。
 
-数据文件：<分镜目录>/_manifest.json
+数据文件：<分镜目录>/视频段/_manifest.json，兼容 <分镜目录>/_manifest.json。
 
 用法：
   python scripts/manifest.py init <分镜目录> --batch demo [--script-version v1] [--scene-state S-01@day-crowd] [--force]
@@ -36,11 +36,13 @@ from functools import wraps
 from pathlib import Path
 
 if __package__:
+    from .input_freeze import project_root, sha256_file
     from .state_io import source_files, strict_json, watch_file, write_json, write_lock
-    from .validate_storyboard import load as load_storyboard
+    from .validate_storyboard import SHOT_STEM, load as load_storyboard, shot_key
 else:
+    from input_freeze import project_root, sha256_file
     from state_io import source_files, strict_json, watch_file, write_json, write_lock
-    from validate_storyboard import load as load_storyboard
+    from validate_storyboard import SHOT_STEM, load as load_storyboard, shot_key
 
 MANIFEST_NAME = "_manifest.json"
 
@@ -88,7 +90,7 @@ def _storyboard_hashes(d, source, field):
     shots = payload.get("shots") if isinstance(payload, dict) else None
     if not isinstance(shots, list) or not shots:
         raise ValueError(f"{source} 缺少非空 shots 数组")
-    hashes = {}
+    hashes, seen = {}, set()
     for i, row in enumerate(shots, 1):
         if not isinstance(row, dict) or not row:
             raise ValueError(f"{source} 第 {i} 镜须为非空对象")
@@ -96,8 +98,9 @@ def _storyboard_hashes(d, source, field):
         if type(key) not in (int, str) or not str(key).strip():
             raise ValueError(f"{source} 第 {i} 镜缺少有效镜号")
         key = str(key).strip()
-        if key in hashes:
+        if shot_key(key) in seen:
             raise ValueError(f"{source} 镜号重复：{key}")
+        seen.add(shot_key(key))
         text = row.get(field) if field == "video_prompt" else row.get(field, row.get("prompt"))
         if not isinstance(text, str) or not text.strip():
             raise ValueError(f"{source} 镜号 {key} 的 {field} 须为非空文本")
@@ -123,17 +126,19 @@ def _bound_hashes(d, data):
 
 
 def _match_hashes(shots, source, hashes):
+    keys = {shot_key(k): k for k in hashes}
     bound, used = {}, set()
     for s in shots:
         key = s.get("prompt_shot")
-        if not isinstance(key, str) or key not in hashes:
+        if not isinstance(key, str) or shot_key(key) not in keys:
             raise ValueError(f"{s['shot']} 绑定的分镜号缺失：{source}#{key}")
-        if key not in (s["shot"], _order_key(s)):
+        key = shot_key(key)
+        if key != shot_key(s["shot"]) and (SHOT_STEM.fullmatch(s["shot"]) or key != _order_key(s)):
             raise ValueError(f"{s['shot']} 与绑定的分镜号 {key} 不符")
         if key in used or s["shot"] in bound:
             raise ValueError(f"重复绑定：{s['shot']} → {source}#{key}")
         used.add(key)
-        bound[s["shot"]] = hashes[key]
+        bound[s["shot"]] = hashes[keys[key]]
     return bound
 
 
@@ -152,13 +157,26 @@ def read_manifest(d: Path):
     return mf, data
 
 
+def tracked_shot(unit, shot, tracked):
+    """恢复实际任务号，拒绝同一集对同一数字镜号使用两个独立任务名。"""
+    key = shot_key(shot)
+    matches = {name for u, name in tracked if unit == u and shot_key(name) == key}
+    if len(matches) > 1:
+        raise ValueError(f"{unit} 镜号 {shot} 对应多个任务名，无法唯一核对")
+    return next(iter(matches), str(shot))
+
+
 def shot_unit(root, folder, shot, tracked):
     """分镜清单和审片枚举共用。仅有同镜任务时才把单条工程的目录名映射到「本片」。"""
     if folder.name == "分镜" and folder.parent.name.startswith("第") and folder.parent.name.endswith("集"):
         return folder.parent.name
-    if ("本片", shot) in tracked and (folder == root or (
-            folder.parent == root and folder.name in {"04_分镜", "07_分镜", "05_shots", "05_分镜", "分镜"})):
-        return "本片"
+    if folder == root or (folder.parent == root and folder.name in {
+            "04_分镜", "07_分镜", "05_shots", "05_分镜", "分镜"}):
+        units = {u for u, name in tracked if u in {"本片", "短片"} and shot_key(name) == shot_key(shot)}
+        if len(units) > 1:
+            raise ValueError(f"镜号 {shot} 同时登记为本片和短片")
+        if units:
+            return units.pop()
     return folder.name
 
 
@@ -169,6 +187,8 @@ def trace_issues(root: Path, latest_successes, *, _cache=None):
     by_file = {}
     by_shot = {}
     for row in latest_successes:
+        if row["shot"] == "整片":
+            continue
         key = row["unit"], row["shot"]
         path = root / row["artifact"]
         if path in by_file:
@@ -189,14 +209,19 @@ def trace_issues(root: Path, latest_successes, *, _cache=None):
             issues.append(f"清单无法核对生成记录：{mf.relative_to(root)}")
             continue
         for shot in data["shots"]:
-            unit = shot_unit(root, folder, shot["shot"], by_shot)
+            try:
+                unit = shot_unit(root, folder, shot["shot"], by_shot)
+                name = tracked_shot(unit, shot["shot"], by_shot)
+            except ValueError as exc:
+                issues.append(str(exc))
+                continue
             path = mf.parent / shot["file"]
-            row = by_shot.get((unit, shot["shot"])) or by_file.get(path)
+            row = by_shot.get((unit, name)) or by_file.get(path)
             if row is None:
                 continue
             where = f"{row['unit']}/{row['shot']} 第 {row['attempt']} 次"
             episode_mismatch = unit.startswith("第") and unit.endswith("集") and unit != row["unit"]
-            if episode_mismatch or shot["shot"] != row["shot"] or path != root / row["artifact"]:
+            if episode_mismatch or shot_key(shot["shot"]) != shot_key(row["shot"]) or path != root / row["artifact"]:
                 issues.append(f"{where} 清单的集号、镜号或产物路径与回执不符")
             expected = shot.get("prompt_sha256") or data.get("prompt_sha256")
             if expected and expected != row["prompt_sha256"]:
@@ -230,29 +255,111 @@ def _locked(command):
         except OSError as exc:
             print(f"清单写入失败：{exc}", file=sys.stderr)
             sys.exit(4)
+        except ValueError as exc:
+            print(f"清单未修改：{exc}", file=sys.stderr)
+            sys.exit(2)
     return run
 
 
 def scan(d: Path, pattern: str):
-    files = sorted([p for p in d.glob(pattern) if p.is_file()])
+    if pattern == "*.mp4" and (d / "视频段").is_dir():
+        pattern = "视频段/*.mp4"
+    files = [p for p in d.glob(pattern) if p.is_file() and not p.is_symlink()
+             and p.resolve().is_relative_to(d.resolve())
+             and not {"历史版本", "废弃", "审核", "成片"}.intersection(p.relative_to(d).parts[:-1])]
     # 开场排最前（"LOOK  0" 字符串序本就在前，此处再兜底）
     files.sort(key=lambda p: (0 if "0" in p.stem[:8] and "开场" in p.stem else 1, p.name))
     return files
 
 
+def current_rows(folder):
+    """只认显式送审清单；旧项目交由调用方按旧清单逐项核对。"""
+    if __package__:
+        from . import versions
+    else:
+        import versions
+    data = versions.read(folder.resolve())
+    if data is None or data.get("mode") == "commerce":
+        return None
+    by_key = {}
+    for name, entry in data["shots"].items():
+        key = shot_key(name)
+        if key in by_key:
+            raise ValueError(f"当前清单镜号重复：{name}")
+        by_key[key] = entry
+    return by_key
+
+
+def _clip_identity(p):
+    match = SHOT_STEM.fullmatch(p.stem)
+    if not match:
+        return p.stem, None
+    version = int(match[2]) if match[2] else None
+    if version == 0:
+        raise ValueError(f"片段版本号须大于零：{p.name}")
+    return match[1], version
+
+
+def _verify_clip(directory, folder, row, current):
+    """定稿写入和独立核验共用同一份片段证据。"""
+    file = Path(row["file"])
+    if ".." in file.parts or file.anchor:
+        raise ValueError(f"文件路径须相对清单目录：{row['shot']} → {file}")
+    path = directory / file
+    if not path.is_file():
+        raise ValueError(f"文件缺失：{row['shot']} → {file}")
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"片段路径不能是链接：{file}")
+    key = shot_key(row["shot"])
+    name, version = _clip_identity(path)
+    if version is not None and shot_key(name) != key:
+        raise ValueError(f"片段镜号不符：{row['shot']} → {file}")
+    # 兼容旧清单把“段01_v003”整体作为镜号；版本不能靠去掉后缀混过核验。
+    old = SHOT_STEM.fullmatch(row["shot"])
+    if (old and old[2] and int(old[2]) != version) or (
+            "version" in row and (type(row["version"]) is not int or row["version"] != version)):
+        raise ValueError(f"片段版本号不符：{file}")
+    digest = sha256_file(path) if "sha256" in row or current is not None else None
+    if "sha256" in row and row["sha256"] != digest:
+        raise ValueError(f"片段摘要不符：{file}")
+    if current is not None and (
+            key not in current or path != project_root(folder) / current[key]["path"]
+            or current[key]["version"] != version or current[key]["sha256"] != digest):
+        raise ValueError(f"与当前送审片段不符：{file}")
+
+
 @_locked
 def cmd_init(args):
-    d = Path(args.dir)
+    d = Path(args.dir).resolve()
     mf = d / MANIFEST_NAME
     if mf.exists() and not args.force:
         print(f"清单已存在：{mf}（要重建加 --force）")
         sys.exit(2)
     ph = prompt_hash(args.prompt) if args.prompt else ""
-    shots = []
-    for i, p in enumerate(scan(d, args.pattern), 1):
+    shots, seen = [], set()
+    folder = d.parent if d.name == "视频段" else d
+    current = current_rows(folder)
+    files = scan(d, args.pattern)
+    if current is not None:
+        expected = {project_root(folder) / s["path"] for s in current.values()}
+        files = [p for p in files if p in expected]
+        if set(files) != expected:
+            raise ValueError("当前版本清单中存在缺失、位置或后缀不符的片段")
+    for i, p in enumerate(files, 1):
+        name, version = _clip_identity(p)
+        key = shot_key(name)
+        if key in seen:
+            raise ValueError(f"镜号 {name} 有多个视频，请先明确当前送审版并隔离旧版")
+        seen.add(key)
+        digest = sha256_file(p)
+        if current is not None and (key not in current or current[key]["sha256"] != digest
+                                    or current[key]["version"] != version):
+            raise ValueError(f"当前片段与送审清单不符：{p.name}")
         shots.append({
             "order": i,
-            "shot": p.stem,
+            "shot": name,
+            **({"version": version} if version is not None else {}),
+            "sha256": digest,
             "file": p.relative_to(d).as_posix(),
             "mtime": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
             "script_version": args.script_version or "",
@@ -276,8 +383,12 @@ def cmd_init(args):
 def find_shot(data, key: str):
     if not key.strip():
         return None
-    exact = [s for s in data["shots"] if key in (s["shot"], s["file"])]
-    matches = exact or [s for s in data["shots"] if s["shot"].startswith(key)]
+    exact = [s for s in data["shots"] if key in (s["shot"], s["file"], Path(s["file"]).stem)]
+    match = SHOT_STEM.fullmatch(key)
+    if match:
+        matches = exact or [s for s in data["shots"] if not match[2] and shot_key(s["shot"]) == shot_key(key)]
+    else:
+        matches = exact or [s for s in data["shots"] if s["shot"].startswith(key)]
     if len(matches) > 1:
         print(f"镜号 {key} 匹配多项，请指定完整镜号或文件名", file=sys.stderr)
         sys.exit(2)
@@ -294,6 +405,10 @@ def cmd_set(args):
     if not s:
         print(f"未找到：{args.shot}（可用 list 查看）")
         sys.exit(2)
+    if args.status == "定稿":
+        directory = Path(args.dir).resolve()
+        folder = directory.parent if directory.name == "视频段" else directory
+        _verify_clip(directory, folder, s, current_rows(folder))
     old = s.get("prompt_sha256")
     new = prompt_hash(args.prompt) if args.prompt is not None else old
     if data.get("prompt_mode") == "per_shot":
@@ -344,6 +459,13 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
     issues, warns = [], []
     if not data["shots"]:
         issues.append("清单为空，没有可核对的视频段")
+    d = d.resolve()
+    folder = d.parent if d.name == "视频段" else d
+    try:
+        current = current_rows(folder)
+    except (OSError, ValueError) as exc:
+        current = None
+        issues.append(f"当前版本清单无法核对：{exc}")
     seen, files = set(), set()
     versions, scenes, hashes = {}, {}, {}
     for s in data["shots"]:
@@ -351,13 +473,14 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
         if fp in files:
             issues.append(f"视频重复登记：{s['file']}")
         files.add(fp)
-        if s["shot"] in seen:
+        key = shot_key(s["shot"])
+        if key in seen:
             issues.append(f"镜号重复：{s['shot']}")
-        seen.add(s["shot"])
-        if ".." in Path(s["file"]).parts or Path(s["file"]).anchor:
-            issues.append(f"文件路径须相对清单目录：{s['shot']} → {s['file']}")
-        elif not fp.is_file():
-            issues.append(f"文件缺失：{s['shot']} → {s['file']}")
+        seen.add(key)
+        try:
+            _verify_clip(d, folder, s, current)
+        except (ValueError, OSError) as exc:
+            issues.append(str(exc))
         v = s.get("script_version") or "(未记)"
         versions.setdefault(v, []).append(s["shot"])
         if s["status"] != "定稿":
@@ -374,6 +497,8 @@ def verify(d, data, *, version="", scene="", prompt_sha="", strict_hash=False):
             if not re.fullmatch(r"[0-9a-f]{12}", h):
                 issues.append(f"提示词哈希格式无效：{s['shot']}（应为 SHA-256 前 12 位）")
             hashes.setdefault(h, []).append(s["shot"])
+    if current is not None and set(current) - seen:
+        issues.append("清单漏记当前送审片段：" + "、".join(sorted(set(current) - seen)))
     if len(versions) > 1:
         issues.append("脚本版本不一致：" + "、".join(versions))
     if len(scenes) > 1:
@@ -470,14 +595,15 @@ def cmd_backfill(args):
         if data.get("prompt_mode") == "per_shot" and data.get("prompt_field", "prompt_text") != field:
             raise ValueError("已有绑定不能通过回填切换提示词字段")
         hashes = _storyboard_hashes(d, source, field)
+        keys = {shot_key(k): k for k in hashes}
         same_source = (Path(source), sb, sb.absolute())
         for s in data["shots"]:
-            key = s["shot"]
-            if key not in hashes and getattr(args, "by_order", False):
-                key = _order_key(s)
+            key = keys.get(shot_key(s["shot"]))
+            if key is None and getattr(args, "by_order", False) and not SHOT_STEM.fullmatch(s["shot"]):
+                key = keys.get(_order_key(s))
             if key not in hashes:
                 raise ValueError(f"{s['shot']} 未匹配到分镜号，请核对 shot_number")
-            if s.get("prompt_shot", key) != key:
+            if shot_key(s.get("prompt_shot", key)) != shot_key(key):
                 raise ValueError(f"{s['shot']} 已绑定其他镜号")
             old_source = s.get("prompt_source")
             if old_source and (not isinstance(old_source, str) or Path(old_source) not in same_source):
@@ -666,7 +792,7 @@ def main():
     p6.add_argument("dir"); p6.add_argument("--backfill-hash", required=True,
                                             help="清单同目录的分镜 JSON 路径，视频段目录还可用上一级的 JSON")
     p6.add_argument("--by-order", action="store_true",
-                    help="仅在镜号未匹配时，允许按清单现有 order 值查找同号分镜")
+                    help="仅非数字镜号未匹配时允许按现有 order 找同号分镜，兼容前导零")
     p6.add_argument("--prompt-field", choices=("prompt_text", "video_prompt"),
                     help="指定实际生成所用正文，首次默认 prompt_text。video_prompt 缺失时不回退。")
     sub.add_parser("selftest", help="自检")

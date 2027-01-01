@@ -191,6 +191,18 @@ class CheckCacheTests(unittest.TestCase):
                 self.check(0, 3, expected=full)
             write.assert_not_called()
 
+    def test_live_footage_reference_appears_and_disappears(self):
+        note = self.root / "02_项目文档/选材.txt"
+        note.write_text("@河岸 只参考摇镜速度。", encoding="utf-8")
+        self.assertFalse(self.check(0, 3)["ok"])
+        video = self.root / "01_原始素材投放区/实拍视频/河岸.MOV"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.touch()
+        self.assertTrue(self.check(2, 1)["ok"])
+        self.check(3, 0)
+        video.unlink()
+        self.assertFalse(self.check(2, 1)["ok"])
+
     def test_reference_check_hashes_text_but_does_not_read_image_bytes(self):
         read = Path.read_bytes
 

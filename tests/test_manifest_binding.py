@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import manifest, studio
+from scripts import manifest, review_ledger, studio, validate_storyboard
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -107,6 +107,67 @@ class ManifestBindingTests(unittest.TestCase):
         self.assertEqual([s["prompt_shot"] for s in self.data()["shots"]], ["1", "2"])
         self.verify()
         self.inventory(("2", "收尾"))  # 显式镜号和按 order 的回退撞号
+        self.bind("--by-order", code=2)
+
+    def test_versioned_filename_is_not_a_separate_shot(self):
+        for i in (1, 2):
+            (self.folder / f"{i}.mp4").rename(self.folder / f"段{i:02}_v003.mp4")
+        self.rows[0]["shot_number"] = "01"
+        self.board(self.rows)
+        self.cli("init", "--force")
+        self.bind("--by-order")
+        rows = self.data()["shots"]
+        self.assertEqual([(s["shot"], s["version"], s["prompt_shot"]) for s in rows],
+                         [("01", 3, "01"), ("02", 3, "2")])
+        self.cli("set", "--shot", "段01_v002", "--status", "定稿", code=2)
+        self.cli("set", "--shot", "1", "--status", "定稿")
+        self.cli("set", "--shot", "段02_v003", "--status", "定稿")
+        self.assertTrue(self.verify()["ok"])
+        tracked = {("第1集", "01"), ("第1集", "2")}
+        receipts = [{"unit": unit, "shot": shot, "attempt": 3,
+                     "artifact": (self.folder / f"段{int(shot):02}_v003.mp4").relative_to(self.root).as_posix(),
+                     "prompt_sha256": rows[int(shot)-1]["prompt_sha256"]} for unit, shot in tracked]
+        self.assertEqual(manifest.trace_issues(self.root, receipts), [])
+        self.assertEqual(review_ledger.expected_shots(self.root, tracked=tracked), ["第1集/01", "第1集/2"])
+        receipts[0]["artifact"] = receipts[0]["artifact"].replace("v003", "v002")
+        self.assertIn("产物路径", manifest.trace_issues(self.root, receipts)[0])
+        (self.folder / "段01_v003.mp4").write_bytes(b"changed")
+        self.assertIn("摘要不符", self.verify(code=1)["findings"][0]["msg"])
+        before = self.mf.read_bytes()
+        self.cli("set", "--shot", "01", "--status", "定稿", code=2)
+        self.assertEqual(before, self.mf.read_bytes())
+
+    def test_legacy_stem_cannot_disagree_with_filename_version(self):
+        self.inventory(("段01_v003", "段02_v003"))
+        data = self.data()
+        self.assertTrue(manifest.verify(self.folder, data)["ok"])
+        data["shots"][0]["shot"] = "段01_v002"
+        self.assertIn("版本号不符", manifest.verify(self.folder, data)["findings"][0]["msg"])
+
+    def test_no_version_guess_or_ambiguous_numeric_bindings(self):
+        before = self.mf.read_bytes()
+        (self.folder / "段01_v003.mp4").touch()
+        self.cli("init", "--force", code=2)
+        self.assertEqual(before, self.mf.read_bytes())
+        board = [*self.rows, {"shot_number": "01", "prompt_text": "重复镜号"}]
+        self.board(board)
+        self.bind("--by-order", code=2)
+        self.assertTrue(any("重复" in e for e in validate_storyboard.check({"shots": board}, None)[0]))
+        with self.assertRaisesRegex(ValueError, "多个任务名"):
+            manifest.tracked_shot("第1集", "1", [("第1集", "1"), ("第1集", "段01")])
+
+    def test_order_fallback_accepts_padded_keys_and_rejects_wrong_numeric_id(self):
+        for i, row in enumerate(self.rows, 1):
+            row["shot_number"] = f"{i:02}"
+        self.board(self.rows)
+        self.inventory(("开场", "收尾"))
+        self.bind("--by-order")
+        self.assertEqual([s["prompt_shot"] for s in self.data()["shots"]], ["01", "02"])
+        self.verify()
+        data = self.data()
+        data["shots"][0]["shot"] = "03"
+        self.assertFalse(manifest.verify(self.folder, data)["ok"])
+        self.inventory(("段03_v003", "收尾"))
         self.bind("--by-order", code=2)
 
     def test_bind_video_text_separately_from_still(self):

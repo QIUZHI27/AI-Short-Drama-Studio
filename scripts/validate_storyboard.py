@@ -56,6 +56,16 @@ WORD_RANGE = (20, 30)
 DEFAULT_MAX_CHARS = 1500
 CJK_SKIP_RATIO = 0.3  # 中文占比超过此值视为中文提示词，跳过英文词数检查
 LAYOUT_N = {"5x5": 25, "3x3": 9, "2x2": 4, "2x3": 6, "3x2": 6}
+SHOT_STEM = re.compile(r"段?([0-9]+)(?:_v([0-9]+))?", re.IGNORECASE)
+
+
+def shot_key(value):
+    """仅用于比较镜号。保留原始回执、展示格式和非数字镜号，不据此选择视频。"""
+    name = str(value).strip()
+    match = SHOT_STEM.fullmatch(name)
+    return (match[1].lstrip("0") or "0") if match else name
+
+
 GATE_LOG_NAME = ".gate-log.jsonl"
 GATE_LOG_MAX_LINES = 2000  # 门日志上限，超过时截去前一半（保留最近记录）
 # C11 用：与 check_script.py 的 S7 同一正则，剧本场次以「## 场景 N」标题声明
@@ -187,10 +197,11 @@ def check(data, expect_n, max_chars=DEFAULT_MAX_CHARS, findings=None, script_sce
             err("C7", f"{tag}: shot_number 须为整数或字符串")
         else:
             num = str(num).strip()
-            if num in seen_numbers:
-                err("C7", f"{tag}: shot_number {num!r} 与 {seen_numbers[num]} 重复")
+            key = shot_key(num)
+            if key in seen_numbers:
+                err("C7", f"{tag}: shot_number {num!r} 与 {seen_numbers[key]} 重复")
             else:
-                seen_numbers[num] = tag
+                seen_numbers[key] = tag
         if "video_prompt" in shot:
             video = shot["video_prompt"]
             label = f"{tag}（镜号 {num}）video_prompt"

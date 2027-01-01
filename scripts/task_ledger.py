@@ -100,6 +100,10 @@ def _valid_binding(ev):
         if "attempt" not in ev or not isinstance(request, str) or not JOB_ID.fullmatch(request):
             return False
         generation_trace.check_text(request)
+    if "draft_sha256" in ev and (ev["event"] != "submit" or "trace" not in ev
+                                 or not isinstance(ev["draft_sha256"], str)
+                                 or not SHA256.fullmatch(ev["draft_sha256"])):
+        return False
     if "from_quote" in ev and (ev["from_quote"] is not True or ev["event"] != "submit"
                                or "request_id" not in ev or ev.get("est_credits") is None
                                or "trace" not in ev or "job_id" not in ev):
@@ -320,6 +324,8 @@ def _replay(events, rows=None, request_id=None, current=None):
                                "artifact": "", "artifact_sha256": ""}
                 if s["job_id"] and "est_credits" in ev:
                     active[key]["est_credits"] = ev["est_credits"]
+                if "draft_sha256" in ev:
+                    active[key]["draft_sha256"] = ev["draft_sha256"]
                 if "strategy" in ev:
                     active[key]["strategy"] = ev["strategy"]
                 if current is not None:
@@ -534,6 +540,20 @@ def _transaction(kind):
             except OSError:
                 code, message = 4, "台账或生成文件读写失败，请核对文件、权限及已有记录"
             else:
+                if kind == "submit" and not replayed:
+                    # 新任务登记即使原回执失效。写账成功后，独立刷新受影响的本地页面。
+                    try:
+                        if __package__:
+                            from . import dual_review, versions
+                        else:
+                            import dual_review
+                            import versions
+                        root = Path(args.root)
+                        for folder in versions.units(root):
+                            if not commerce_project(root) and (folder.name == "04_分镜" or folder.name == args.unit):
+                                dual_review.refresh_unit(folder)
+                    except (OSError, ValueError, RecursionError) as exc:
+                        print(f"任务已登记，双轨页需单独重建：{exc}", file=sys.stderr)
                 _print_receipt(event, current, replayed, as_json)
                 return 0
             if as_json:
@@ -584,6 +604,13 @@ def cmd_submit(args, root, current, original, event):
         if (args.model and args.model != trace["model"]) or (args.prompt_sha and args.prompt_sha != digest):
             raise _Rejected(2, "--model 或 --prompt-sha 与实际输入规格冲突，请核对版本")
         event.update(trace=trace, model=trace["model"], prompt_sha256=digest)
+        if __package__:
+            from . import versions
+        else:
+            import versions
+        draft = original.get("draft_sha256") if original else versions.draft_digest(root, args.unit, args.shot)
+        if draft:
+            event["draft_sha256"] = draft
     if args.est_credits is not None:
         event["est_credits"] = args.est_credits
     if original:

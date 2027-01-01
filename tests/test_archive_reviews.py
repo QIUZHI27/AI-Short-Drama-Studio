@@ -45,7 +45,8 @@ class ArchiveReviews(unittest.TestCase):
         self.movie.write_bytes(b"assembled")
         self.whole = self.movie if drama else self.root / "05_最终成片/整片 #1 50%.mp4"
         self.whole.write_bytes(self.movie.read_bytes())
-        adopted = {"path": self.clip.relative_to(self.root).as_posix(), "version": 2}
+        adopted = {"path": self.clip.relative_to(self.root).as_posix(), "version": 2,
+                   "sha256": dual_review.ledger_check.sha256_file(self.clip)}
         shot = {"shot_number": "01", "gate": {"decision": "approved"}, "adopted": adopted,
                 "versions": [dict(adopted, visual_review="approve")]}
         ledger = {"kind": "episode_ledger", "episodes": [{"episode": 1, "shots": [shot]}]}
@@ -106,10 +107,13 @@ class ArchiveReviews(unittest.TestCase):
                 self.cli(review_ledger, "mark", self.root, "--shot", unit + "/01",
                          "--verdict", "pass", "--attempt", "1")
 
+                self.cli(review_ledger, "mark", self.root, "--shot", unit + "/整片",
+                         "--verdict", "pass", "--file", self.whole.relative_to(self.root).as_posix())
+
                 def verify():
                     gate = review_ledger.gate(self.root)
                     self.assertTrue(gate["ok"], gate)
-                    self.assertEqual((gate["expected"], gate["reviewed"]), (1, 1))
+                    self.assertEqual((gate["expected"], gate["reviewed"]), (2, 2))
 
                 self.round_trip([task_ledger.ledger_path(self.root), review_ledger.ledger_path(self.root)], verify)
 

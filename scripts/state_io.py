@@ -210,7 +210,7 @@ def write_json(path: Path, data, *, indent=2):
 # 默认项目扫描只包含当前创作输入。显式传单文件时仍由各命令自行处理。
 EXCLUDED_DIRS = {".git", ".studio", ".tmp", "__pycache__", "_novel", "_refs", "_eval",
                  "_reviews", "_inputs", "history", "废弃", "审核", "_旧版归档", "_pruned",
-                 "备份", "归档", "历史", "_archive", ".cache", "_cleanup_held"}
+                 "备份", "归档", "历史", "历史版本", "_archive", ".cache", "_cleanup_held"}
 
 
 def source_files(root: Path, extensions):

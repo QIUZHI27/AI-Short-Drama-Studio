@@ -33,11 +33,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 if __package__:
-    from . import ledger_check
+    from . import ledger_check, state_io, versions, history_index
     from . import studio_ui as ui
     from .state_io import atomic_writer, short_master, strict_json
 else:
     import ledger_check
+    import state_io
+    import versions
+    import history_index
     import studio_ui as ui
     from state_io import atomic_writer, short_master, strict_json
 
@@ -138,6 +141,13 @@ def _sort_key(path):
 
 def collect(shots: Path):
     """返回 {segments, whole, ledger_map, ready, gaps}。"""
+    shots = Path(shots)
+    if versions.exists(shots):
+        try:
+            return versions.inspect(shots)
+        except (ValueError, OSError, RecursionError) as exc:
+            return dict(ready=False, gaps=[f"当前版本不可核验：{exc}"], segments=[], whole=[], folder=shots,
+                        ledger_map={}, seg_dir=shots / "视频段", fin_dir=shots / "成片")
     seg_dir = find_dir(shots, "视频段")
     fin_dir = find_dir(shots, "成片")
     segments = sorted([p for p in seg_dir.glob("*")
@@ -146,25 +156,94 @@ def collect(shots: Path):
     whole = sorted([p for p in fin_dir.glob("*")
                     if p.is_file() and p.suffix.lower() in VIDEO_EXTS],
                    key=_sort_key) if fin_dir.is_dir() else []
+    gaps, other = [], []
     if shots.name == "04_分镜" and (shots.parent / "03_脚本").is_dir():
         master = short_master(shots.parent)
         if master:
-            fin_dir, whole = master.parent, [master]
-    gaps = []
+            if whole and (len(whole) != 1 or ledger_check.sha256_file(whole[0]) != ledger_check.sha256_file(master)):
+                gaps.append("候选与交付主片有冲突，请显式登记当前送审版。")
+                other.extend([*whole, master])
+                whole = []
+            else:
+                fin_dir, whole = master.parent, [master]
+    if len(whole) > 1:
+        gaps.append("存在多份整片，请显式登记送审版，不按文件顺序或日期选择。")
+        other.extend(whole)
+        whole = []
     ledger = load_ledger(shots, gaps)
     lmap = ledger_shots(ledger, _episode(shots.name), local=(shots / LEDGER_NAME).is_file())
     if ledger and not lmap:
         gaps.append("账本没有能唯一对应本集的段号，请核对集号和镜头记录。")
+    if lmap:
+        chosen = []
+        for number, meta in lmap.items():
+            ref = meta["adopted"] if meta["gate"] == "approved" else meta["current"]
+            matches = [p for p in segments if _file_key(p) and _file_key(p)[0] == number
+                       and isinstance(ref, dict) and _matches_path(p, ref.get("path"))]
+            if (len(matches) == 1 and meta["gate"] in ("approved", "pending")
+                    and _clip(matches[0], lmap)[1] in ("approved", "pending")):
+                chosen.extend(matches)
+            else:
+                gaps.append(f"段{number} 缺少可核验的当前文件，或已驳回。")
+        other.extend(p for p in segments if p not in chosen)
+        segments = sorted(chosen, key=_sort_key)
+    else:
+        counts = Counter(key[0] for p in segments if (key := _file_key(p)))
+        ambiguous = [p for p in segments if _file_key(p) and counts[_file_key(p)[0]] > 1]
+        if ambiguous or ledger or any("账本" in gap for gap in gaps):
+            gaps.append("无法确认当前片段，请核对账本和送审版本。")
+            excluded = segments if ledger or not ambiguous else ambiguous
+            other.extend(excluded)
+            segments = [p for p in segments if p not in excluded]
+    _check_legacy_reviews(shots, segments, whole, gaps)
+    if gaps and whole:
+        other.extend(whole)
+        whole = []
     if not whole:
         gaps.append("整片轨缺成片，请先用 concat_clips 拼接并放入成片目录。")
     if not segments:
         gaps.append("逐段轨缺片段，请先将各段素材放入视频段目录。")
-    approved = sum(1 for v in lmap.values() if v["gate"] == "approved")
+    approved = sum(1 for p in segments if _clip(p, lmap)[1] == "approved")
     if lmap and approved < len(lmap):
         gaps.append(f"账本已通过 {approved} / {len(lmap)} 段。其余段请逐条核对。")
-    ready = bool(whole) and bool(segments)
+    ready = bool(whole) and bool(segments) and not gaps
     return {"segments": segments, "whole": whole, "ledger_map": lmap,
-            "ready": ready, "gaps": gaps, "seg_dir": seg_dir, "fin_dir": fin_dir}
+            "ready": ready, "gaps": gaps, "seg_dir": seg_dir, "fin_dir": fin_dir,
+            "other": other, "folder": shots}
+
+
+def _check_legacy_reviews(folder, segments, whole, gaps):
+    project = state_io.shot_project(folder)
+    if not project:
+        return
+    root, _ = project
+    if __package__:
+        from . import review_ledger, generation_trace
+    else:
+        import review_ledger
+        import generation_trace
+    events, bad = review_ledger.load_events(root)
+    if bad:
+        gaps.append("旧审核记录异常，请核对")
+        segments.clear()
+        return
+    bindings = {}
+    review_ledger.expected_shots(root, _bindings=bindings)
+    for sid, row in review_ledger.fold(events).items():
+        file = row.get("file")
+        if not file:
+            continue
+        path = root / file
+        if path.parent == folder.absolute() / "视频段" and "attempt" not in row and bindings.get(sid) != file:
+            gaps.append(f"{sid} 旧审片段缺失或对应路径不符")
+            segments.clear()
+            continue
+        if path not in [p.absolute() for p in segments + whole]:
+            continue
+        expected = row.get("artifact_sha256") or row.get("file_sha256")
+        if row["verdict"] == "fail" or (expected and generation_trace.hash_file(root, file) != expected):
+            gaps.append(f"{path.name} 已驳回或与审片指纹不一致")
+            segments[:] = [p for p in segments if p.absolute() != path]
 
 
 def rel_html(p: Path, base: Path):
@@ -236,6 +315,12 @@ def _clip(p, ledger, *, ambiguous=False):
         record = selected[0]
         if isinstance(record, dict) and (record.get("archived") or record.get("visual_review") != "approve"):
             return label, "待核对", "采用版本与审核记录不一致"
+        if not path or not isinstance(record, dict):
+            return label, "待核对", "缺少采用路径或记录"
+        hashes = [r["sha256"] for r in (ref, record, meta["current"])
+                  if isinstance(r, dict) and r.get("sha256") and _matches_path(p, r.get("path", path))]
+        if not hashes or len(set(hashes)) != 1 or hashes[0] != ledger_check.sha256_file(p):
+            return label, "待核对", "未绑定指纹或文件已变化"
     detail = f'{meta["versions"]} 个版本'
     if type(meta["duration"]) in (int, float):
         detail += f' · {meta["duration"]:g} 秒'
@@ -251,6 +336,9 @@ def _playlist(info, track, heading):
         detail = ""
         if track == "segments":
             label, gate, detail = _clip(p, info["ledger_map"], ambiguous=counts[_file_key(p)] > 1)
+            if p in info.get("states", {}):
+                gate = "approved" if info["states"][p] == "pass" else "pending"
+                detail = "已核对本次送审指纹"
             cls = "ok" if gate == "approved" else "bad" if gate in ("revise", "本段需修改") else "warn"
             state = {"approved": "approved", "其他版本": "other", "abandoned": "other",
                      "本段已放弃": "other"}.get(gate, "pending")
@@ -284,6 +372,9 @@ def render_html(info, title):
     notice = f'<ul class="gaps">{gaps}</ul>' if gaps else ""
     nav = f'<a href="{esc(info["index"])}">{ui.icon("back")}全部剧集</a>' if info.get("index") else ""
     nav += '<a href="#library">查看片单</a>'
+    if "history" in info or info.get("other"):
+        url = rel_html(info["folder"] / "审核" / versions.HISTORY, info["out_dir"])
+        nav += f'<a href="{esc(url)}">历史版本对比</a>'
     deck = '<section class="panel empty"><h2>等待加入视频</h2><p>出片并拼接后，重新生成本页。</p></section>'
     if whole or segments:
         first = (whole or segments)[0]
@@ -307,14 +398,14 @@ def render_html(info, title):
         filters = """<div id="filters" hidden><input type="search" placeholder="查段号或文件名" aria-label="查段号或文件名" id="find">
         <select aria-label="筛选片单" id="filter"><option value="all">全部文件</option>
         <option value="todo">未勾完</option><option value="pending">待核对片段</option>
-        <option value="approved">账本已通过</option><option value="other">其他版本及放弃项</option></select>
+        <option value="approved">账本已通过</option></select>
         <p id="matches" role="status"></p><button hidden id="reset">清空筛选</button></div>"""
     content = f"""<div class="intro"><div><h1>{esc(title)}</h1><p>先看整片的衔接与音轨，再逐段核对人物、动作和道具。</p></div>
         <span class="status {tone}">{ui.icon('check' if info['ready'] else 'alert')}{status}</span></div>
         {notice}<div class="split">{deck}
         <aside class="panel" id="library"><h2>{ui.icon('list')} 审看片单</h2>{filters}
         {_playlist(info, 'whole', '轨一 · 整片')}{_playlist(info, 'segments', '轨二 · 逐段')}</aside></div>
-        <footer>两轨就绪仅表示有文件。账本状态按本集、本段读取，文件未能对应采用版本时请查原账本。
+        <footer>就绪表示本轮可审看。正式结论以终审门禁重新核对的文件为准。
         <br>切换片单可用 Shift + ← / →。页面生成于 {now_str()}。</footer>"""
     return ui.page("双轨审核", str(title), content, meta=meta, nav=nav, marker=MARKER, css=REVIEW_CSS,
                    script=ui.CONTROLS + REVIEW_JS if whole or segments else "")
@@ -496,6 +587,94 @@ def _write_page(path, body, *, index=False):
         stream.write(body)
 
 
+def _history_page(info):
+    if "history" not in info and not info.get("other"):
+        return
+    folder = info["folder"]
+    base = folder / "审核"
+    out = base / versions.HISTORY
+    rows = []
+
+    def add(path, label):
+        url = html.escape(rel_html(path, base))
+        rows.append(f'<li><a href="{url}">{html.escape(label)} · {html.escape(path.name)}</a></li>')
+
+    for path in info.get("other", []):
+        add(path, "旧项目 · 未选用")
+    if info.get("history"):
+        root = state_io.shot_project(folder)[0]
+        entries = history_index.entries(root)
+        for row in reversed(info["history"]):
+            status = {"pass": "曾通过", "fail": "驳回", "provisional": "暂定"}.get(row.get("verdict"), "未采用")
+            label = f'{row["shot"]} · v{row["version"]:03d} · {row.get("reason", status)}'
+            try:
+                target = history_index.resolve(root, row["path"], row["sha256"], _rows=entries)
+                add(root / target, label)
+            except (ValueError, OSError):
+                rows.append(f"<li>{html.escape(label)} · 文件失效，请核对位置与摘要</li>")
+    items = "".join(rows) or "<li>暂无历史版本</li>"
+    content = f'<h1>历史版本对比</h1><p>仅供复核。下列文件不进入当前播放列表。</p><ol>{items}</ol>'
+    _write_page(out, ui.page("历史版本对比", folder.name, content, marker=MARKER))
+
+
+def _playback(info):
+    folder = info.get("folder")
+    if not folder or folder.name != "04_分镜" or not versions.exists(folder):
+        return
+    dest = folder.parent / "02_项目/播放成片.html"
+    if not dest.parent.is_dir() or dest.is_symlink():
+        return
+    if dest.exists():
+        with dest.open("rb") as stream:
+            if MARKER.encode() not in stream.read(1024):
+                return  # 旧工程可能有自定义播放页，保留并交给 files --refs 检查。
+    elif not info.get("delivered"):
+        return
+    content = "<h1>当前版本待验收</h1><p>请在双轨审核页核对进度。</p>"
+    if info.get("delivered"):
+        movie = info["whole"][0]
+        src = html.escape(rel_html(movie, dest.parent))
+        content = (f'<h1>{html.escape(movie.stem)}</h1>'
+                   f'<video controls playsinline preload="metadata" src="{src}"></video>'
+                   f'<p><a href="{src}" download>下载核准成片</a></p>')
+    review = html.escape(rel_html(folder / "审核" / OUT_NAME, dest.parent))
+    _write_page(dest, ui.page("播放成片", folder.parent.name, content, marker=MARKER,
+                              nav=f'<a href="{review}">双轨审核</a>',
+                              css="video{width:100%;max-height:75vh;background:#101114}"))
+
+
+def _render(out, info, title):
+    if "history" in info or info.get("other"):
+        if out.resolve() == (info["folder"] / "审核" / versions.HISTORY).resolve():
+            raise ValueError("不能覆盖历史版本对比入口")
+    _check_output(out)
+    _history_page(info)
+    _write_page(out, render_html(info, title))
+    if info.get("folder") and out == info["folder"] / "审核" / OUT_NAME:
+        _playback(info)
+
+
+def refresh_unit(folder):
+    info = collect(folder)
+    out = folder / "审核" / OUT_NAME
+    info["out_dir"] = out.parent
+    index = folder.parent / "审核" / INDEX_NAME
+    if folder.parent.name == "07_分镜" and index.is_file():
+        info["index"] = rel_html(index, out.parent)
+    _render(out, info, folder.parent.name if folder.name == "04_分镜" else folder.name)
+
+
+def refresh_history(root):
+    if state_io.commerce_project(root):
+        if __package__:
+            from . import commerce
+        else:
+            import commerce
+        return commerce.refresh_history(root)
+    for folder in versions.units(root):
+        _history_page(collect(folder))
+
+
 def _summary(info, out):
     return {"segments": len(info["segments"]), "whole": len(info["whole"]),
             "ready": info["ready"], "gaps": info["gaps"], "out": str(out)}
@@ -527,7 +706,7 @@ def run_batch(shots: Path, title, args):
         if write:
             info["out_dir"] = out.parent
             info["index"] = rel_html(idx, out.parent)
-            _write_page(out, render_html(info, f"{title} · {ep.name}"))
+            _render(out, info, f"{title} · {ep.name}")
         pages.append((ep.name, rel_html(out, idx.parent), info["ready"], len(info["segments"]), len(info["whole"])))
         mark = "就绪" if info["ready"] else "未就绪"
         print(f"  {ep.name}: {len(info['segments'])} 段 · {len(info['whole'])} 片 · {mark}")
@@ -598,6 +777,17 @@ def main():
             return 2
 
     try:
+        if shots.name == "04_分镜" and state_io.commerce_project(shots.parent) and (
+                versions.exists(shots) or not any((shots / "视频段").glob("*.mp4"))):
+            if __package__:
+                from . import commerce
+            else:
+                import commerce
+            if args.out:
+                raise ValueError("带货审片沿用专用时间段页面，请勿另设输出路径")
+            report = commerce.review_page(shots.parent, apply=not (args.no_write or args.json))
+            print(json.dumps(report, ensure_ascii=False) if args.json else report["out"])
+            return 0 if report["ready"] else 1
         info = collect(shots)
     except (OSError, ValueError) as exc:
         if args.json:
@@ -626,7 +816,7 @@ def main():
         return 0 if info["ready"] else 1
 
     try:
-        _write_page(out, render_html(info, title))
+        _render(out, info, title)
     except (OSError, ValueError) as exc:
         print(f"审核页未生成：{exc}", file=sys.stderr)
         return 2
@@ -677,7 +867,9 @@ def selftest():
         led = {"schema": 1, "kind": "episode_ledger",
                "episodes": [{"episode": 1, "shots": [
                    {"shot_number": "1", "gate": {"decision": "approved"},
-                    "versions": [1], "adopted": {"version": 1}},
+                    "versions": [{"version": 1, "path": "视频段/段01_v001.mp4", "visual_review": "approve"}],
+                    "adopted": {"version": 1, "path": "视频段/段01_v001.mp4",
+                                "sha256": ledger_check.sha256_file(shots / "视频段/段01_v001.mp4")}},
                    {"shot_number": "2", "gate": {"decision": "revise"},
                     "versions": [1, 2]}]}]}
         (shots / "_ledger.json").write_text(json.dumps(led, ensure_ascii=False),
@@ -686,7 +878,7 @@ def selftest():
         info["out_dir"] = shots / "审核"
         page3 = render_html(info, "t")
         assert 'badge ok">账本已通过' in page3, "approved 徽章样式错"
-        assert 'badge bad">本段需修改' in page3, "revise 未指向具体文件时须给出段级提示"
+        assert '段02_v001.mp4' not in page3 and not info["ready"], "驳回片段不得进入当前播放队列"
 
         # 6 未 approved 时 gaps 报出账本缺口
         assert any("账本已通过 1 / 2 段" in g for g in info["gaps"]), info["gaps"]

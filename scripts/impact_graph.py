@@ -33,14 +33,15 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import check_refs
+    from . import check_refs, versions
     from .state_io import project_path, short_master, write_json
-    from .validate_storyboard import load
+    from .validate_storyboard import load, shot_key as logical_id
     from .check_scene_plates import SCENE_REF_RE
 else:
     import check_refs
+    import versions
     from state_io import project_path, short_master, write_json
-    from validate_storyboard import load
+    from validate_storyboard import load, shot_key as logical_id
     from check_scene_plates import SCENE_REF_RE
 
 HERE = Path(__file__).resolve().parent
@@ -93,7 +94,7 @@ def extract_prompts(path: Path):
     shots = data.get("shots") if isinstance(data, dict) else None
     if not isinstance(shots, list) or not shots:
         raise ValueError(f"分镜缺少有效 shots 数组：{path}")
-    out = {}
+    out, seen = {}, set()
     for i, sh in enumerate(shots, 1):
         if not isinstance(sh, dict):
             raise ValueError(f"{path} 第 {i} 镜须为对象")
@@ -103,8 +104,9 @@ def extract_prompts(path: Path):
         if isinstance(raw, bool) or not isinstance(raw, (int, str)):
             raise ValueError(f"{path} 第 {i} 镜的镜号须为整数或字符串")
         key = str(raw).strip()
-        if not key or key in out:
+        if not key or logical_id(key) in seen:
             raise ValueError(f"{path} 第 {i} 镜的镜号为空或重复：{key}")
+        seen.add(logical_id(key))
         parts = [sh.get(k) for k in ("prompt_text", "prompt", "text", "content")]
         text = "\n".join(str(p) for p in parts if p)
         if not text.strip():
@@ -140,7 +142,7 @@ def load_manifest(unit_dir: Path, shots_dir: Path = None):
             relative = mf.parent.relative_to(d) / file
             if len(relative.parts) == 1 and not (d / relative).is_file():
                 relative = Path("视频段") / file
-            key = str(s["shot"]).strip()
+            key = logical_id(s["shot"])
             if key in out and out[key] != relative.as_posix():
                 raise ValueError(f"{mf} 镜号 {key} 对应多个文件，请核对清单")
             out[key] = relative.as_posix()
@@ -153,7 +155,7 @@ def collect_assets(root: Path):
     if folder is None:
         return {}
     return {name: path.relative_to(root).as_posix()
-            for name, path in check_refs.collect_assets(folder).items()}
+            for name, path in check_refs.collect_assets(folder, project=root).items()}
 
 
 def build(root: Path):
@@ -168,18 +170,25 @@ def build(root: Path):
     for u in units:
         unit = u["label"]
         sbd = u["shots"]
-        segmap = load_manifest(u["dir"], sbd)
+        current = u["current"] = versions.read(sbd)
+        if current is None:
+            segmap = {key: (sbd / file).relative_to(root).as_posix()
+                      for key, file in load_manifest(u["dir"], sbd).items()}
+        elif current["mode"] == "commerce":
+            segmap = {}  # 实拍时间段共用主片，不能伪造逐镜视频路径。
+        else:
+            segmap = {logical_id(key): row["path"] for key, row in current["shots"].items()}
         entries = [(sb.name, shot, text) for sb in storyboard_files(sbd)
                    for shot, text in extract_prompts(sb).items()]
         if not entries:
             entries = [(p.name, p.stem, p.read_text(encoding="utf-8", errors="replace"))
                        for p in sorted(sbd.glob("*.md")) if p.is_file()]
-        counts = Counter(shot for _, shot, _ in entries)
+        counts = Counter(logical_id(shot) for _, shot, _ in entries)
         for shot, count in counts.items():
             if count > 1:
                 warnings.append(f"{unit}/{shot} 出现在 {count} 份分镜中，已按文件区分，请核对视频段归属")
         for source, shot, text in entries:
-            local_id = shot if counts[shot] == 1 else f"{source}/{shot}"
+            local_id = shot if counts[logical_id(shot)] == 1 else f"{source}/{shot}"
             shot_key = f"{unit}/{local_id}"
             if shot_key in shot_index:
                 raise ValueError(f"镜号冲突：{shot_key}，请核对目录及分镜文件")
@@ -188,8 +197,7 @@ def build(root: Path):
             scenes = sorted(set(scene_re.findall(text)))
             text_wo_scenes = scene_re.sub(" ", text)
             refs = sorted({m for m in ref_re.findall(text_wo_scenes) if not is_ignored(m)})
-            seg_file = segmap.get(local_id, "")
-            seg = (sbd / seg_file).relative_to(root).as_posix() if seg_file else ""
+            seg = segmap.get(logical_id(local_id), "")
             shot_index[shot_key] = {
                 "refs": [f"@{r}" for r in refs],
                 "scenes": scenes,
@@ -217,6 +225,11 @@ def build(root: Path):
     # 已出成片的集列表，query 时用来推「成片需重剪」
     finals = []
     for u in units:
+        if u["current"] is not None:
+            film = u["current"]["film"]
+            if film.get("status") != "rejected":
+                finals.append(film["path"])
+            continue
         if u["label"] == "single" and (main := short_master(root)) is not None:
             finals.append(main.relative_to(root).as_posix())
             continue

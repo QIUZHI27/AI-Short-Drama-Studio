@@ -460,8 +460,13 @@ def _registered(root, data, locked):
         project = _root(root / key)
         release = _release(project, _hex(info.get("release_sha256"), "release_sha256"))
         artifact = trace.relative_path(release["artifact"])
-        if not artifact.startswith("04_分镜/成片/"):
+        if not artifact.startswith(("04_分镜/成片/", state_io.short_dir(project, "final") + "/")):
             raise ValueError("请核对实际发布文件位置")
+        if __package__:
+            from . import history_index
+        else:
+            import history_index
+        artifact = history_index.resolve(project, artifact, release["artifact_sha256"])
         _file(project, artifact)
         if (release["release_sha256"] != info.get("release_sha256")
                 or release["artifact_sha256"] != info.get("artifact_sha256")

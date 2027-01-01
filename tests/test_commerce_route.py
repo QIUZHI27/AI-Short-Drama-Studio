@@ -133,7 +133,7 @@ class CommerceRouteTests(unittest.TestCase):
         folder.mkdir()
         master = folder / "交付.mp4"
         signed = dict(ok=True, script_ready=True, message="发布包已核对",
-                      artifact_sha256=hashlib.sha256(b"approved").hexdigest())
+                      artifact="05_最终成片/交付.mp4", shot_count=2, artifact_sha256=hashlib.sha256(b"approved").hexdigest())
         with patch("scripts.commerce.check", side_effect=lambda *args, **kwargs: signed.copy()):
             for content in (None, b"incorrect"):
                 if content:

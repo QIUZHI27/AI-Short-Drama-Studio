@@ -35,7 +35,7 @@ REF_DOC = HERE.parent / "references" / "jimeng-seedance-2.5.md"
 MD_SECTION = "## 三、会员与积分"
 
 # 非分镜 JSON：项目配置、清单、派生索引
-SKIP_NAMES = {"studio.json", "_manifest.json", "_impact.json"}
+SKIP_NAMES = {"studio.json", "_manifest.json", "_impact.json", "当前版本清单.json"}
 
 # 实测积分点（来源见 REF_DOC 第三节）。只收录实测过的档位，未实测的组合一律报错。
 # 2.5 的 720P 实测为按秒线性：5s=130 / 10s=260 / 15s=390 / 30s=780。
@@ -246,6 +246,8 @@ def selftest():
                 encoding="utf-8")
         (tmp / "第1集" / "分镜" / "_manifest.json").write_text(
             json.dumps({"shots": [{"shot": f"x{i}"} for i in range(100)]}), encoding="utf-8")
+        (tmp / "第1集" / "分镜" / "当前版本清单.json").write_text(
+            json.dumps({"shots": {"01": {"version": 3}}}), encoding="utf-8")
         (tmp / "studio.json").write_text(json.dumps({"title": "x"}), encoding="utf-8")
         # 派生目录里的 JSON 不应被当分镜（_novel/index.json 曾污染明细）
         (tmp / "_novel").mkdir()

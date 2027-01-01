@@ -9,11 +9,13 @@ from pathlib import Path
 
 if __package__:
     from . import generation_trace as trace
-    from . import media_report, task_ledger
+    from . import history_index, media_report, task_ledger, versions
 else:
     import generation_trace as trace
+    import history_index
     import media_report
     import task_ledger
+    import versions
 
 
 def _digest(value):
@@ -40,7 +42,10 @@ def _source(root, video=None, unit=None, shot=None, attempt=None):
     if bad or not matches or matches[-1]["status"] != "success" or not matches[-1]["trace"]:
         raise ValueError("所选回执无法核对，须为已追踪且生成成功的尝试")
     row = matches[-1]
-    source = _asset(root, row["artifact"])
+    # 显式复查旧尝试时才允许按位置索引追溯。当前任务只接受清单核准的移交。
+    path = (versions.artifact_path(root, row) if attempt is None
+            else history_index.resolve(root, row["artifact"], row["artifact_sha256"]))
+    source = _asset(root, path)
     if source["sha256"] != row["artifact_sha256"]:
         raise ValueError("原片与生成回执不符，拒绝关联")
     t = row["trace"]
@@ -79,14 +84,18 @@ def _plan(root, path):
 
 
 def _recheck(root, source, plan, *, require_current=False):
+    try:
+        expected = {**source, "path": history_index.resolve(root, source["path"], source["sha256"])}
+    except ValueError as exc:
+        raise ValueError("视频或回执已变更，请重新质检") from exc
     if "unit" in source:
         current = _source(root, unit=source["unit"], shot=source["shot"],
                           attempt=None if require_current else source["attempt"])
     elif require_current:
         raise ValueError("工作室复核须提供绑定实际生成回执的报告，单文件报告请单独 verify")
     else:
-        current = _source(root, video=source["path"])
-    if current != source:
+        current = _source(root, video=expected["path"])
+    if current != expected:
         raise ValueError("视频或回执已变更，请重新质检")
     if plan and _plan(root, plan["path"])[1] != plan:
         raise ValueError("质检计划或参考图已变更，请重新质检")

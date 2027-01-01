@@ -27,7 +27,7 @@ RULES = {
     "validate_storyboard.py": ("lint_prompt.py", "short_plan.py", "check_worker.py"),
     "check_script.py": ("check_worker.py",),
     "lint_prompt.py": ("short_plan.py", "check_worker.py"),
-    "check_refs.py": (),
+    "check_refs.py": ("studio_intake.py",),
 }
 
 
@@ -105,7 +105,7 @@ def _reference_files(root):
             yield p
 
     _regular(assets, directory=True)
-    yield from state_io.source_files(assets, tuple(check_refs.ASSET_EXTS))
+    yield from check_refs.reference_files(assets, root)
 
 
 def _inputs(root, tool, args):
@@ -144,7 +144,7 @@ def _keys(root, checks, read_jobs=1):
         info = _regular(path)
         suffix = path.suffix.lower()
         # check_refs.collect_assets 只使用路径和注册名，媒体内容由 generation_trace 单独核对。
-        if suffix in check_refs.ASSET_EXTS:
+        if suffix in check_refs.REFERENCE_EXTS:
             return rel.as_posix(), None, None
         # 小稿件一次读完，同时为其他检查计算全文摘要。大文件分块读取并按全文失效。
         if info.st_size > 1 << 20:

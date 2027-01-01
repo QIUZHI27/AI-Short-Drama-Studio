@@ -44,7 +44,7 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import project_archive, project_files, studio_board, studio_guide, studio_intake
+    from . import project_archive, project_files, studio_board, studio_guide, studio_intake, versions
     from .state_io import (PROJECT_FOLDERS, PROJECT_RECORDS, SHORT_DIRS, atomic_writer, file_revision, project_path,
                            short_dir, short_master, single_location, source_files, strict_json, write_json)
 else:
@@ -53,6 +53,7 @@ else:
     import studio_board
     import studio_guide
     import studio_intake
+    import versions
     from state_io import (PROJECT_FOLDERS, PROJECT_RECORDS, SHORT_DIRS, atomic_writer, file_revision, project_path,
                           short_dir, short_master, single_location, source_files, strict_json, write_json)
 
@@ -61,7 +62,7 @@ STUDIO_NAME = "studio.json"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 SB_EXTS = {".json"}
 # 分镜目录里的非分镜 JSON：账本/清单/派生索引都不当分镜校验（2026-12-06）
-NON_STORYBOARD_JSON = {"studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json",
+NON_STORYBOARD_JSON = {"当前版本清单.json", "studio.json", "_manifest.json", "_ledger.json", "_impact.json", "_inputs.json",
                        "_continuity.json"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 EP_RE = re.compile(r"^第(\d+)集$")
@@ -861,15 +862,44 @@ def collect(root: Path):
     if form == "drama" and cfg_episodes < len(eps):
         cfg["episodes"] = len(eps)
 
-    per, artifacts = [], []
+    per, artifacts, version_gaps = [], [], []
     legacy = detect_layout(root, cfg) == "v2"
     sources = {} if legacy else _source_materials(root, paths, form)
     paths.setdefault("publish", root / ("10_发布" if (root / "10_发布").is_dir() else "发布"))
     for u in us:
         sbd = u["sbd"]
+        issue = ""
         segs = video_segments(sbd)
         master = short_master(root) if form == "short" and is_short_layout(root) else None
         finals = [master] if master else final_videos(sbd)
+        if versions.exists(sbd) and cfg.get("profile") != "commerce":
+            try:
+                state = versions.inspect(sbd)
+                segs, finals = state["segments"], state["whole"]
+                version_gaps.extend(f"{sbd.name} · {g}" for g in state["gaps"])
+                issue = "；".join(state["gaps"])
+            except (ValueError, OSError, RecursionError) as exc:
+                segs, finals = [], []
+                issue = f"无法核验送审版，{exc}"
+                version_gaps.append(f"{sbd.name} · {issue}")
+            if master not in finals:
+                master = None
+        elif cfg.get("profile") != "commerce" and not legacy and (
+                len(final_videos(sbd)) > 1 or master and final_videos(sbd)
+                or (sbd / "_ledger.json").is_file() or (sbd.parent / "_ledger.json").is_file()
+                or project_path(root, "_review_ledger.jsonl").is_file()):
+            if __package__:
+                from . import dual_review
+            else:
+                import dual_review
+            state = dual_review.collect(sbd)
+            if state.get("other") or any("指纹" in g or "对应路径" in g for g in state["gaps"]):
+                issue = "；".join(state["gaps"])
+                if issue:
+                    version_gaps.append(f"{sbd.name} · {issue}")
+            segs, finals = state["segments"], state["whole"]
+            if master not in finals:
+                master = None
         if not finals and form == "drama" and legacy:
             finals = final_videos(u["dir"])
         artifacts.append((segs, finals))
@@ -894,6 +924,7 @@ def collect(root: Path):
             "originals": originals,
             "plates": [str(p.relative_to(root)) for p in list_files(sbd, IMAGE_EXTS)],
             "segments": len(segs),
+            **({"version_issue": issue} if issue else {}),
             "segment_dir": segs[0].parent.relative_to(root).as_posix() if segs else "",
             "final": len(finals),
             "delivery": master.relative_to(root).as_posix() if master else "",
@@ -1004,6 +1035,7 @@ def collect(root: Path):
         loose = sum(1 for p in root.iterdir() if p.is_file() and not p.name.startswith(".") and p.name not in known)
         if loose:
             warnings.append(f"作品根目录有 {loose} 个待归类文件，可用 studio.py files 盘点，不会自动移动。")
+    warnings.extend(version_gaps)
     ledger_bits = ledger_overview(root, us, warnings)
     if form == "short" and not seg_total:
         # 单条形态常直接把逐镜片段放 成片/；出片台与发布台用同一判据，避免两处打架
@@ -1047,11 +1079,19 @@ def collect(root: Path):
         business = commerce.check(root, "release", quick=True)
         if not business.get("script_ready"):
             stages[4] = stage("script", 0, 1, business["message"], names)
-        if not business.get("artifact_sha256"):
+        playable = bool(business.get("artifact") and business.get("artifact_sha256")
+                        and not business.get("rejected") and business.get("film_status") != "rejected")
+        if not playable:
             stages[8] = stage("video", 0, 1, "待核对带货成片和当前剪辑单", names)
+            per[0].update(final=0, delivery="", final_dir="")
+        else:
+            count = business.get("shot_count", 0)
+            stages[8] = stage("video", 1, 1, f"当前整片 · {count} 个审片时段", names)
+            per[0].update(final=1, final_dir=Path(business["artifact"]).parent.as_posix(),
+                          review_ranges=count)
         post_done = int(business["ok"])
         if post_done and needs_master:
-            # 内部发布包保留工程原件的路径和指纹。交付副本单独核对，不能更改签名。
+            # 复核签名对应的交付实体，保留旧版双文件工程的兼容检查。
             delivery = per[0]["delivery"]
             if not delivery or commerce.trace.hash_file(root, delivery) != business["artifact_sha256"]:
                 post_done = 0
@@ -1151,6 +1191,8 @@ def ledger_overview(root: Path, us, warnings=None):
               "abandoned": 0, "adopted": 0, "shots": 0}
     found = False
     for u in us:
+        if u.get("sbd") and versions.exists(u["sbd"]):
+            continue
         for d in dict.fromkeys((u.get("sbd"), u.get("dir"))):
             if not d:
                 continue
@@ -1173,9 +1215,22 @@ def ledger_overview(root: Path, us, warnings=None):
                     totals["shots"] += 1
                     gate = sh.get("gate") if isinstance(sh.get("gate"), dict) else {}
                     dec = gate.get("decision")
+                    if dec == "approved":
+                        ref = sh.get("adopted") if isinstance(sh.get("adopted"), dict) else {}
+                        path = ref.get("path")
+                        matching = [v for v in (sh.get("versions") or []) if isinstance(v, dict)
+                                    and v.get("path") == path and v.get("version") == ref.get("version")]
+                        if not isinstance(path, str) or not path or len(matching) != 1 or matching[0].get("visual_review") != "approve":
+                            dec = "pending"
+                        else:
+                            fp = Path(d) / path if path.startswith("视频段/") else root / path
+                            digest = matching[0].get("sha256", ref.get("sha256"))
+                            if (not fp.is_file() or not fp.resolve().is_relative_to(root.resolve())
+                                    or not digest or versions.trace.sha256_file(fp) != digest):
+                                dec = "pending"
                     if dec in GATE_VALUES:
                         totals[dec] += 1
-                    if sh.get("adopted"):
+                    if dec == "approved" and sh.get("adopted"):
                         totals["adopted"] += 1
             break
     if not found:
@@ -1476,6 +1531,8 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(),
         # 逐镜验收包含生成输入与回执核对，不能并行再读另一版本的任务台账。
         review_index = len(checks)
         ledgers = (project_path(root, "_tasks.jsonl"), project_path(root, "_review_ledger.jsonl"))
+        ledgers += tuple(p for u in us for p in (
+            u["sbd"] / versions.NAME, u["sbd"] / "sb.json", u["script"]) if p is not None)
         before_review = tuple(map(file_revision, ledgers))
         checks.append(("review_ledger 逐镜视觉验收",
                        [py, str(HERE / "review_ledger.py"), "gate", str(root), "--json"]))
@@ -1522,6 +1579,20 @@ def run_check(root: Path, jobs=4, cfg=None, incremental=False, media_reports=(),
         failed["findings"].append({"level": "FAIL", "rule": "R04", "msg": msg, "file": "", "line": 0,
                                    "fix": "待任务和审片登记完成后重新检查"})
         results[review_index] = failed
+    if not require_review and cfg.get("profile") != "commerce":
+        for u in us:
+            if versions.exists(u["sbd"]):
+                try:
+                    gaps = versions.inspect(u["sbd"])["gaps"]
+                except (OSError, ValueError, RecursionError) as exc:
+                    gaps = [str(exc)]
+                if gaps:
+                    name = f"versions 送审版核验 {u['label']}"
+                    checks.append((name, None))
+                    failure = _failed(name, 1, "；".join(gaps))
+                    failure["findings"].append({"level": "FAIL", "rule": "R05", "msg": "；".join(gaps),
+                                                "file": versions.NAME, "line": 0, "fix": "请核对送审文件与改稿内容"})
+                    results.append(failure)
     passed = sum(1 for r in results if r["ok"])
     plan = studio_guide.repair_plan(root, checks, results, paths, us, require_review, media_reports)
     if episode is not None:
@@ -1800,7 +1871,8 @@ CLOUD_KEY_FILES = (
 
 
 EPISODE_STAGES = ("story", "script", "performance", "shots", "prompts")
-SHOT_DIRS = ("视频段", "成片", "审核", "废弃", "首帧", "音频", "音频/BGM")
+SHOT_DIRS = ("视频段", "成片", "审核", "审核/审核记录", "历史版本", "历史版本/片段", "历史版本/整片",
+              "废弃", "首帧", "音频", "音频/BGM")
 
 
 def project_directories(form, episodes=1):
@@ -2559,7 +2631,7 @@ def cmd_files(args):
         return usage_error(args, "仅支持中文独立目录。旧共用骨架短片请先预演 migrate_short_layout.py")
     if not any((root / names[k]).is_dir() for k in ("script", "shots")):
         return usage_error(args, "未找到作品脚本或分镜目录")
-    report = project_files.inspect(root, form, names)
+    report = project_files.inspect(root, form, names, refs=getattr(args, "refs", False))
     missing = [names[k] for k in ("project", "script", "shots") if not (root / names[k]).is_dir()]
     if missing and args.apply:
         return usage_error(args, "只允许预览。请先核对并补齐目录：" + "、".join(missing))
@@ -2958,14 +3030,17 @@ def selftest():
 
         # 发布台：只有成片没有发布包 -> 不算完成
         shots = root / LAYOUT_SHORT["shots"]
-        (shots / "成片" / "成片.mp4").write_bytes(b"")
+        conflict = shots / "成片" / "成片.mp4"
+        conflict.write_bytes(b"other")
+        assert collect(root)["episodes_detail"][0]["final"] == 0, "有多个候选时不得猜测整片"
+        conflict.unlink()
         info = collect(root)
         by_key = {s["key"]: s for s in info["stages"]}
         assert by_key["post"]["done"] == 0, by_key["post"]
         assert "候选" in by_key["post"]["detail"]
         (root / LAYOUT_SHORT["publish"] / "文案.md").write_text("发布", encoding="utf-8")
         assert collect(root)["stages"][9]["done"] == 0, "工程候选不能当成主交付"
-        (root / LAYOUT_SHORT["final"] / "本片.mp4").write_bytes(b"test")
+        (fd / "本片_成片.mp4").rename(root / LAYOUT_SHORT["final"] / "本片.mp4")
         info = collect(root)
         by_key = {s["key"]: s for s in info["stages"]}
         assert by_key["post"]["done"] == 1, by_key["post"]
@@ -3298,6 +3373,7 @@ def main():
     files = sub.add_parser("files", help="只读盘点散落、重复与冲突文件，给出归类计划")
     files.add_argument("root")
     files.add_argument("--json", action="store_true")
+    files.add_argument("--refs", action="store_true", help="逐项核对当前与历史文件引用")
     files.add_argument("--apply", action="store_true", help="执行可安全归类项，保留重复件与移动记录")
 
     keys = sub.add_parser("keys", help="仅按需补齐云端服务的四个空占位文件")
@@ -3307,6 +3383,8 @@ def main():
     archive.add_argument("root")
     operation = archive.add_mutually_exclusive_group(required=True)
     operation.add_argument("--project", action="store_true", help="封存项目，保留原目录及审核链接")
+    operation.add_argument("--isolate", action="append", metavar="旧版相对路径", help="隔离已退役的旧版本，可重复指定")
+    operation.add_argument("--locate", action="append", metavar="原路径=现路径", help="按旧回执核实并补录已手动移入废弃区的版本，可重复指定")
     operation.add_argument("--file", action="append", help="项目内废弃文件的相对路径，可重复指定")
     operation.add_argument("--list", action="store_true", help="查看归档批次")
     operation.add_argument("--verify", metavar="ID", help="核验批次文件和摘要")

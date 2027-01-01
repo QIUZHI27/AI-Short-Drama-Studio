@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from scripts import (
     generation_trace,
+    history_index,
     media_qc,
     media_report,
     media_semantics,
@@ -208,6 +209,42 @@ class QualityWorkflowTests(unittest.TestCase):
             self.save(report)
         self.assertEqual(page.read_bytes(), before)
         self.assertFalse((self.root / "02_项目/_eval/media").exists())
+
+    def test_media_history_moves_only_the_player_and_preserves_the_original_report(self):
+        (self.root / "02_项目").mkdir()
+        report = media_qc.inspect(self.root, video=self.file.name)
+        tag, page = self.save(report)
+        receipt = page.with_name("report.json")
+        original = receipt.read_bytes()
+        sha = report["source"]["sha256"]
+        src = self.file
+        for name in ("主片.mp4", "旧版本.mp4", "隔离.mp4", self.file.name):
+            dest = self.root / name
+            src.rename(dest)
+            history_index.record_move(self.root, src, dest, sha)
+            self.assertEqual(receipt.read_bytes(), original)
+            self.assertIn(quote(name), page.read_text(encoding="utf-8"))
+            self.assertTrue(media_qc.verify(self.root, tag)["ok"])
+            with self.assertRaises(ValueError):
+                media_qc.verify(self.root, tag, require_current=True)
+            src = dest
+
+    def test_index_write_failure_restores_original_player(self):
+        (self.root / "02_项目").mkdir()
+        report = media_qc.inspect(self.root, video=self.file.name)
+        tag, page = self.save(report)
+        original = page.read_bytes()
+        other = self.root / "临时移交.mp4"
+        self.file.rename(other)
+        with patch.object(history_index.state_io, "write_json", side_effect=OSError("模拟索引失败")):
+            with self.assertRaisesRegex(OSError, "模拟索引失败"):
+                history_index.record_move(self.root, self.file, other, report["source"]["sha256"])
+        self.assertEqual(page.read_bytes(), original)
+        page.write_bytes(original + b"changed")
+        with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
+            history_index.record_move(self.root, self.file, other, report["source"]["sha256"])
+        self.assertEqual(page.read_bytes(), original + b"changed")
+        self.assertEqual(history_index.entries(self.root), [])
 
     def test_audio_outside_video_does_not_offer_an_impossible_seek(self):
         self.signals["findings"] = [

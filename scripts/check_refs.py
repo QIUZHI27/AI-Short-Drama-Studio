@@ -31,14 +31,19 @@ from pathlib import Path
 
 if __package__:
     from .state_io import source_files
+    from .studio_intake import MEDIA
 else:
     from state_io import source_files
+    from studio_intake import MEDIA
 
 TEXT_EXTS = {".md", ".txt", ".json"}
 # 不是创作文本的机器文件：账本/清单/派生索引（2026-12-06）
 # 账本里的 `S-01@skatepark-day` 是场景 state 分隔符，不是素材引用，扫进来会误报断链
-NON_TEXT_NAMES = {"_ledger.json", "_manifest.json", "_impact.json", "_inputs.json", "_continuity.json"}
+NON_TEXT_NAMES = {"_ledger.json", "_manifest.json", "_impact.json", "_inputs.json", "_continuity.json",
+                  "当前版本清单.json"}
+# 商品原图等位置只接受图片，不能把可引用的视频和音频当作商品原图。
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+REFERENCE_EXTS = MEDIA["图片"] | MEDIA["视频"] | MEDIA["音频"]
 REF_RE = re.compile(r"(?<![A-Za-z0-9_\-])@([A-Za-z0-9_\-\u4e00-\u9fff]+)")
 JSON_STRING_RE = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
 # 场景 state 写法 S-01@day-crowd 里的 @ 是分隔符，不是素材引用（2026-12-06）
@@ -66,7 +71,15 @@ def asset_dir(root: Path):
     return None
 
 
-def collect_assets(assets_dir):
+def reference_files(assets_dir, project=None):
+    yield from source_files(assets_dir, tuple(REFERENCE_EXTS))
+    if project is not None and assets_dir == project / "05_资产":
+        footage = project / "01_原始素材投放区" / "实拍视频"
+        if footage.is_dir() and footage.resolve() == project.resolve() / footage.relative_to(project):
+            yield from source_files(footage, tuple(MEDIA["视频"]))
+
+
+def collect_assets(assets_dir, *, project=None):
     """素材名 -> 文件路径（stem 即素材注册名）。
 
     递归扫子目录（2026-12-06 修）：资产库按 角色/场景/道具/首帧/参考 分类后，
@@ -77,7 +90,7 @@ def collect_assets(assets_dir):
     if not d.is_dir():
         return None
     out = {}
-    for f in source_files(d, tuple(ASSET_EXTS)):
+    for f in reference_files(d, project):
         out.setdefault(f.stem, f)
     return out
 
@@ -150,34 +163,32 @@ def collect_refs(texts, *, keep_text=True):
 def check(assets, refs, line_texts=None, *, locations=None):
     errors, warnings = [], []
     fold_map = {k.casefold(): k for k in assets}
-    if not assets:
-        errors.append("素材目录为空或不存在——所有引用均视为断链（请先做素材）")
-    else:
-        for name in sorted(refs):
-            if name in assets:
-                continue
-            if name.casefold() in fold_map:
-                warnings.append(f"引用 @{name} 与素材 {fold_map[name.casefold()]!r} 仅大小写不同，平台侧可能引用失效")
-                continue
-            # 区分「显式待补」与「意外断链」：待补行降级为警告
-            pending_locs, broken_locs = [], []
-            for f, linenos in refs[name].items():
-                for ln in linenos:
-                    line = (line_texts or {}).get((f, ln), "")
-                    (pending_locs if PENDING_MARK in line else broken_locs).append((f, ln))
-            if broken_locs:
-                where = "、".join(f"{f}:{l}" for f, l in broken_locs[:3])
-                errors.append(f"断链引用 @{name}（{where}）——素材目录无对应文件")
-                if locations is not None:
-                    locations[errors[-1]] = broken_locs[0]
-            if pending_locs:
-                where = "、".join(f"{f}:{l}" for f, l in pending_locs[:3])
-                warnings.append(f"待补引用 @{name}（{where} 已标注待补）——素材未就绪，出图后复跑本核对")
-                if locations is not None:
-                    locations[warnings[-1]] = pending_locs[0]
+    for name in sorted(refs):
+        if name in assets:
+            continue
+        if name.casefold() in fold_map:
+            warnings.append(f"引用 @{name} 与素材 {fold_map[name.casefold()]!r} 仅大小写不同，平台侧可能引用失效")
+            continue
+        # 空素材库也按真实引用逐处诊断，无引用的实拍、纯文字作品无需补图。
+        pending_locs, broken_locs = [], []
+        for f, linenos in refs[name].items():
+            for ln in linenos:
+                line = (line_texts or {}).get((f, ln), "")
+                (pending_locs if PENDING_MARK in line else broken_locs).append((f, ln))
+        if broken_locs or not pending_locs:
+            where = "、".join(f"{f}:{l}" for f, l in broken_locs[:3])
+            reason = "素材目录无对应文件" if assets else "素材目录为空或不存在"
+            errors.append(f"断链引用 @{name}（{where}）——{reason}")
+            if locations is not None and broken_locs:
+                locations[errors[-1]] = broken_locs[0]
+        if pending_locs:
+            where = "、".join(f"{f}:{l}" for f, l in pending_locs[:3])
+            warnings.append(f"待补引用 @{name}（{where} 已标注待补）——素材未就绪，补齐后复跑本核对")
+            if locations is not None:
+                locations[warnings[-1]] = pending_locs[0]
     used = {n for n in refs if n in assets}
     for name in sorted(assets):
-        if name not in used:
+        if name not in used and assets[name].suffix.lower() in MEDIA["图片"]:
             warnings.append(f"闲置素材 {name!r}（{assets[name].name}）未被任何文本引用")
     return errors, warnings
 
@@ -300,7 +311,7 @@ def main():
                 print(f"路径不存在: {p}")
             return 2
 
-    assets = collect_assets(assets_dir)
+    assets = collect_assets(assets_dir, project=None if args.assets else project)
     if assets is None:
         if args.json:
             print(json.dumps({"ok": False, "findings": [

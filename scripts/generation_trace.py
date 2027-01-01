@@ -15,11 +15,11 @@ from pathlib import Path, PureWindowsPath
 if __package__:
     from .input_freeze import sha256_file
     from .state_io import file_revision, project_path, strict_json, watch_file
-    from .validate_storyboard import read_text_any, strip_fences
+    from .validate_storyboard import read_text_any, shot_key, strip_fences
 else:
     from input_freeze import sha256_file
     from state_io import file_revision, project_path, strict_json, watch_file
-    from validate_storyboard import read_text_any, strip_fences
+    from validate_storyboard import read_text_any, shot_key, strip_fences
 
 
 ROLES = {"character", "scene", "prop", "style", "image", "first_frame", "last_frame",
@@ -163,13 +163,14 @@ def _shot_text(root, source, cache):
     shots = _container(board, dict, "分镜").get("shots")
     by_number = {}
     for row in _container(shots, list, "shots"):
-        number = _shot_id(_container(row, dict, "分镜条目").get("shot_number"))
+        number = shot_key(_shot_id(_container(row, dict, "分镜条目").get("shot_number")))
         if number in by_number:
             raise ValueError("分镜号重复")
         by_number[number] = row
-    if source["shot"] not in by_number:
+    key = shot_key(source["shot"])
+    if key not in by_number:
         raise ValueError("分镜未找到指定镜号")
-    return by_number[source["shot"]].get(source["field"])
+    return by_number[key].get(source["field"])
 
 
 def _compiled(data, root, cache):
@@ -352,10 +353,11 @@ def diff_fields(old, new):
 
 def verify(root, *, require_trace=False, _snapshot=None, _cache=None):
     if __package__:
-        from . import manifest, task_ledger
+        from . import manifest, task_ledger, versions
     else:
         import manifest
         import task_ledger
+        import versions
     root = Path(root)
     if not root.is_dir():
         raise ValueError("项目目录不存在")
@@ -397,10 +399,17 @@ def verify(root, *, require_trace=False, _snapshot=None, _cache=None):
                 fields = [k for k in _diff(trace, current) if k != "sha256"]
                 add("G03", f"{label} 生成输入变化，字段 {'、'.join(fields)}",
                     "核对生成时的正文、参数与素材顺序，按需重新审核", path)
+        if row.get("draft_sha256"):
+            try:
+                draft = versions.draft_digest(root, unit, shot)
+            except (ValueError, OSError):
+                draft = None
+            if draft != row["draft_sha256"]:
+                add("G03", f"{label} 提交后对应稿件发生变化", "核对改稿范围，重新生成受影响的片段或整片", path)
         if row["status"] == "success":
             successes.append(row)
             try:
-                actual = hash_file(root, row["artifact"], _cache=hashes)
+                actual = hash_file(root, versions.artifact_path(root, row, hashes), _cache=hashes)
             except (ValueError, OSError):
                 actual = None
             if not actual or actual != row.get("artifact_sha256"):

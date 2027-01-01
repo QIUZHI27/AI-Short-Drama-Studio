@@ -94,6 +94,7 @@ class TraceTests(unittest.TestCase):
         self.save(storyboard=source)
         original = self.capture()
         self.assertEqual(original["prompt"], "向后退。")
+        shots[0]["shot_number"] = "03"
         shots[1]["video_prompt"] = "抬手。"
         shots.reverse()
         write()

@@ -1,9 +1,7 @@
 # -*- coding: utf-8 -*-
 """集级账本机检（ai-short-drama-studio 技能）。
 
-用途：`_ledger.json` 是分段视频的唯一审计入口，但长期没有脚本读取——
-规范写了「拼接三硬条件」「审核结论记账本」，代码一行没执行。本脚本补上
-这一层：只校验账本自身是否自洽，不判断创作内容好坏。
+核对已有 `_ledger.json` 的版本链与采用实物。新项目的送审清单由 versions.py 校验。
 
 用法：
   python scripts/ledger_check.py <分镜目录或 _ledger.json>
@@ -214,6 +212,16 @@ def check_ledger(path: Path):
                     errors.append(f"L5 {tag} adopted.version={aid} 不在 versions[]")
                 if apath and apath not in ver_paths:
                     errors.append(f"L5 {tag} adopted.path={apath} 不在 versions[]")
+                selected = [v for v in versions if isinstance(v, dict) and v.get("path") == apath
+                            and (aid is None or v.get("version") == aid)]
+                if not apath or len(selected) != 1 or selected[0].get("archived"):
+                    errors.append(f"L5 {tag} adopted 缺少唯一的有效路径与版本")
+                else:
+                    fp = resolve_path(base, apath)
+                    digest = selected[0].get("sha256") or adopted.get("sha256")
+                    if (not fp.is_file() or fp.is_symlink() or not digest
+                            or adopted.get("sha256", digest) != digest or sha256_file(fp) != digest):
+                        errors.append(f"L5 {tag} adopted 的文件缺失或 sha256 不符")
                 # adopted 对应的那版必须是 approve
                 target = aid if aid is not None else apath
                 for v in versions:

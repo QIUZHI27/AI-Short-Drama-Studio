@@ -30,7 +30,7 @@ NOARG_MUST_BE_2 = [
     "check_script", "lint_prompt", "estimate_cost", "check_seams", "qa_batch",
     "short_plan", "studio", "task_ledger", "manifest", "review_ledger",
     "impact_graph", "measure_ref", "novel_index", "prompt_eval", "generation_trace", "blind_review",
-    "continuity", "prompt_compiler", "media_qc", "commerce",
+    "continuity", "prompt_compiler", "media_qc", "commerce", "versions",
 ]
 
 DEMO = "examples/demo-v3"
@@ -53,6 +53,7 @@ JSON_CALLS = [
     ("commerce wrong profile", ["commerce.py", "check", DEMO, "--stage", "release", "--json"]),
     ("studio status", ["studio.py", "status", DEMO, "--json"]),
     ("studio files", ["studio.py", "files", DEMO, "--json"]),
+    ("versions deliver without submission", ["versions.py", "deliver", "{sample}/04_分镜", "--json"]),
     ("studio prepare", ["studio.py", "prepare", "{sample}/intake", "--form", "short", "--json"]),
     ("studio intake", ["studio.py", "prepare", "{sample}/intake", "--form", "short",
                       "--materials", "none", "--target", "30", "--json"]),

@@ -131,7 +131,8 @@ class DualReview(unittest.TestCase):
 
     def test_ledger_episode_version_path_and_review_have_to_agree(self):
         old = self.put("视频段/段02_v001.mp4")
-        ref = {"path": "07_分镜/第2集/视频段/" + self.first.name, "version": 3}
+        ref = {"path": "07_分镜/第2集/视频段/" + self.first.name, "version": 3,
+               "sha256": dual.ledger_check.sha256_file(self.first)}
         selected = {**ref, "visual_review": "approve"}
         shot = {"shot_number": "02", "gate": {"decision": "approved"}, "versions": [selected], "adopted": ref}
         other = {"shot_number": 2, "gate": {"decision": "revise"}, "current": {"version": 1}}
@@ -158,7 +159,7 @@ class DualReview(unittest.TestCase):
         shot["versions"] = [selected]
         shot["adopted"] = {"version": 3}
         self.put("视频段/02_v003.webm")
-        self.command(self.ep)
+        self.command(self.ep, code=1)
         self.assertNotIn('data-state="approved"', self.dest.read_text(encoding="utf-8"))
         ledger["episodes"][1]["shots"].append(shot)
         self.assertFalse(collect())
@@ -172,8 +173,8 @@ class DualReview(unittest.TestCase):
         self.assertFalse(info["ledger_map"])
         self.assertIn("唯一对应", "".join(info["gaps"]))
         self.put(dual.LEDGER_NAME, b'{"episodes": [],"episodes": []}')
-        report = json.loads(self.command(self.ep, "--json"))
-        self.assertTrue(report["ready"])
+        report = json.loads(self.command(self.ep, "--json", code=1))
+        self.assertFalse(report["ready"])
         self.assertIn("账本无法读取", "".join(report["gaps"]))
         self.assertFalse(self.dest.exists())
 

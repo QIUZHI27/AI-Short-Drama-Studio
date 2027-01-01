@@ -71,7 +71,30 @@ class TimelineTests(unittest.TestCase):
 | 0-0.5s | 亮灯 |
 """
         self.assertEqual(short_plan.parse_segments(text), [])
-        self.assertEqual(short_plan.analyze(text)["issues"], [])
+        self.assertIn("未识别到有效分镜", short_plan.analyze(text)["issues"][0])
+
+    def test_title_containing_beats_does_not_hide_real_storyboard(self):
+        text = """# 色彩节拍
+## 钩子
+看到了吗？
+## 分镜
+| 时间 | 画面 |
+|---|---|
+| 0-3s | 全景 |
+| 3-6s | 特写 |
+### 音乐节拍
+0-0.5s：鼓点
+"""
+        result = short_plan.analyze(text, 6)
+        self.assertEqual(result["segments"], 2)
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(len(list(short_plan.storyboard_rows(text))), 2)
+
+    def test_zero_shots_fails_even_with_valid_hook(self):
+        for body in ("", "## 分镜\n待补", "## 分镜\n| 时间 | 画面 |\n|---|---|\n| 零到三 | 门 |"):
+            result = short_plan.analyze("## 钩子\n看到了吗？\n" + body)
+            self.assertEqual(result["segments"], 0)
+            self.assertTrue(any("有效分镜" in s for s in result["issues"]))
 
     def test_invalid_duration_is_not_silently_removed(self):
         for invalid in ("3-2s", "3-3s"):
@@ -114,7 +137,7 @@ class BudgetTests(unittest.TestCase):
             root = Path(folder)
             script = root / "03_脚本" / "脚本.md"
             script.parent.mkdir()
-            script.write_text("## 钩子\n她来了。\n## 口播\n" + "字" * 20, encoding="utf-8")
+            script.write_text("## 钩子\n她来了。\n## 口播\n" + "字" * 20 + "\n## 分镜\n0-3s：推门", encoding="utf-8")
             (root / "studio.json").write_text('{"target_seconds": 3}', encoding="utf-8")
             actual = self.cli("--script", script, "--json")
             self.assertEqual(actual.returncode, 1, actual.stdout)
@@ -133,7 +156,7 @@ class BudgetTests(unittest.TestCase):
             root = Path(folder)
             script = root / "03_脚本/脚本.md"
             script.parent.mkdir()
-            script.write_text("## 钩子\n她来了。\n## 口播\n风停了。", encoding="utf-8")
+            script.write_text("## 钩子\n她来了。\n## 口播\n风停了。\n## 分镜\n0-3s：推门", encoding="utf-8")
             (root / "02_项目").mkdir()
             (root / "02_项目/studio.json").write_text('{"target_seconds": 9}', encoding="utf-8")
             result = self.cli("--script", script, "--json")

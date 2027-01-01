@@ -13,12 +13,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 if __package__:
-    from . import dual_review, state_io
+    from . import commerce_versions as versions, dual_review, project_files, state_io
     from . import generation_trace as trace
     from . import studio_ui as ui
 else:
+    import commerce_versions as versions
     import dual_review
     import generation_trace as trace
+    import project_files
     import state_io
     import studio_ui as ui
 
@@ -425,12 +427,17 @@ def _inspect(path, edit):
 def _page(edit, paths):
     """逐段与整片共用实际成片，保留字幕、报价与声音。"""
     esc = html.escape
-    movie = "../../成片/" + quote(Path(paths["artifact"]).name)
+    current = paths["review"] == versions.REVIEW
+    prefix = "../../" if current else "../../../"
+    movie = (versions.url(paths["artifact"]) if current
+             else "../../成片/" + quote(Path(paths["artifact"]).name))
+    timeline = versions.url(paths["timeline"]) if current else "timeline.json"
+    layers = versions.url(paths["layers"]) if current else "layers.ass"
     checks = "、".join(dual_review.WHOLE_CHECKS)
     cards, pictures = [], []
     images = {k: v["path"] for k, v in edit["sources"].items() if v["role"] == "image"}
     for asset_id, path in {**images, **edit["originals"]}.items():
-        src = "../../../" + quote(path)
+        src = prefix + quote(path)
         pictures.append(f'<figure><a href="{src}"><img loading="lazy" src="{src}" alt="商品原图 · {esc(asset_id)}"></a>'
                         f'<figcaption>{esc(asset_id)}</figcaption></figure>')
 
@@ -442,7 +449,7 @@ def _page(edit, paths):
         path = record["path"]
         if Path(path).suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".pdf", ".txt", ".mp4", ".mov"}:
             return label + " · " + esc(path)
-        return f'<a href="../../../{quote(path)}">{label}</a>'
+        return f'<a href="{prefix}{quote(path)}">{label}</a>'
 
     for i, s in enumerate(edit["segments"], 1):
         a, z = s["output_start_frame"] / FPS, s["output_end_frame"] / FPS
@@ -450,7 +457,7 @@ def _page(edit, paths):
         frames = (f' · 源帧 [{s["start_frame"]}, {s["end_frame"]})' if s["start_frame"] is not None else "")
         group = f' · 证明组 {esc(s["proof_group"])}' if s["proof_group"] else ""
         price = f'<p class="price">报价　<strong>{esc(s["price_text"])}</strong></p>' if s["price_text"] else ""
-        src = "../../../" + quote(edit["sources"][s["asset_id"]]["path"])
+        src = prefix + quote(edit["sources"][s["asset_id"]]["path"])
         claims = " / ".join(evidence(cid) for cid in s["claim_ids"])
         cards.append(f"""<article class="panel" id="shot-{i}" data-claims="{int(bool(claims))}">
         <div class="heading"><h3>镜 {esc(s['shot_number'])}</h3><b>{esc(s['purpose'])}</b>
@@ -474,8 +481,8 @@ def _page(edit, paths):
     <p class="hint">整片核对{checks}。<br>逐镜看款式、标签、数量和手部动作。连续演示核对前因后果，报价须看全限定条件。</p></section>
     <section id="list"><h2 class="sr">审片资料与镜头</h2>
     <details id="assets" class="panel" open><summary>商品与证据</summary>
-    <div class="refs"><a href="../../../02_项目/commerce/product.json">商品资料</a>
-    <a href="timeline.json">剪辑单</a><a href="layers.ass">字幕与报价</a></div>
+    <div class="refs"><a href="{prefix}02_项目/commerce/product.json">商品资料</a>
+    <a href="{timeline}">剪辑单</a><a href="{layers}">字幕与报价</a></div>
     <div class="pictures">{''.join(pictures)}</div></details>
     <div id="shots"><h2>逐镜回看</h2><span role="status" id="matches"></span>
     <select aria-label="筛选镜头" id="filter" hidden><option value="all">全部镜头</option>
@@ -483,7 +490,9 @@ def _page(edit, paths):
     {''.join(cards)}<p id="empty" hidden>没有匹配的镜头，请切回全部镜头。</p></section></div>
     <footer>内部审片 · 播放不代表批准。按 Shift + ← / → 切换筛选内的镜头。<br>剪辑版本 {esc(edit['render_sha256'][:16])}</footer>"""
     return ui.page("带货短片核验", title, content, meta="仅供审片", css=REVIEW_CSS,
-                   nav='<a href="#assets">商品与证据</a><a href="#shots">逐镜回看</a>',
+                   marker=versions.MARKER if current else "",
+                   nav='<a href="#assets">商品与证据</a><a href="#shots">逐镜回看</a>' +
+                   (versions.HISTORY_LINK if current else ""),
                    script=ui.CONTROLS + REVIEW_JS.replace("__FPS__", str(FPS)))
 
 
@@ -619,17 +628,44 @@ def _files(edit, paths, *, legacy=False):
 
 
 def _receipt(edit, paths, files, artifact_hash, info, *, legacy=False):
-    template = {} if legacy else {"page_version": 2}
+    template = {} if legacy else {"page_version": 3 if paths["review"] == versions.REVIEW else 2}
     return {"schema_version": 1, **template, **paths, "backend": BACKEND, "render_sha256": edit["render_sha256"],
             "artifact_sha256": artifact_hash, "media": info,
             **{name + "_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in files.items()}}
 
 
+def _review(edit, film):
+    if film["status"] == "rejected":
+        return versions.blocked("此版本已驳回。需要复查时，请打开历史与驳回版。")
+    return _page(edit, {**versions.paths(film["render_sha256"], film["version"]), "artifact": film["path"]})
+
+
+def change_status(root, verified, status):
+    """已在任务及审批锁内验过片。移位时只更新展示链接，原合成收据保持不动。"""
+    doc = versions.manifest(root)
+    film = doc["film"]
+    _check(verified["receipt_sha256"] == film["receipt_sha256"]
+           and verified["artifact_sha256"] == film["sha256"] and verified["artifact"] == film["path"],
+           "核验后成片发生变化，取消移位")
+    if status != film["status"]:
+        path = (versions.paths(film["render_sha256"], film["version"])["artifact"] if status == "candidate"
+                else versions.destination(root, film["version"], status))
+        updated = {**film, "status": status, "path": path}
+        versions.activate(root, doc, updated, verified["edit"], _review(verified["edit"], updated))
+
+
 @_public
-def verify(root: Path, data: dict, *, quick=False) -> dict:
+def verify(root: Path, data: dict, *, quick=False, restore_page=False) -> dict:
     """快速模式重建并核对所有摘要；正式验收额外完整解码成片。"""
     root = root.resolve(strict=True)
-    paths = _paths(data["render_sha256"])
+    doc = versions.manifest(root)
+    film = doc["film"] if doc else None
+    if film:
+        _check(film["render_sha256"] == data["render_sha256"], "改稿后当前成片已过期，请重新渲染")
+        paths = versions.paths(film["render_sha256"], film["version"])
+    else:
+        paths = _paths(data["render_sha256"])
+    artifact = film["path"] if film else paths["artifact"]
     path = _safe(root, paths["receipt"])
     _check(path.is_file(), "未找到当前版本的合成收据，请先渲染")
     receipt_hash = _hash(root, paths["receipt"])
@@ -640,16 +676,85 @@ def verify(root: Path, data: dict, *, quick=False) -> dict:
         _check(-60 < receipt["media"]["audio"]["peak_db"] <= 0, "主音轨收据峰值无效")
     legacy = "page_version" not in receipt
     files = _files(edit, paths, legacy=legacy)
-    expected = _receipt(edit, paths, files, _hash(root, paths["artifact"]), receipt["media"], legacy=legacy)
+    expected = _receipt(edit, paths, files, _hash(root, artifact), receipt["media"], legacy=legacy)
     _check(_digest(receipt) == _digest(expected), "剪辑、成片或合成收据发生变化")
+    if film:
+        _check(receipt.get("page_version") == 3 and receipt_hash == film["receipt_sha256"]
+               and film["sha256"] == receipt["artifact_sha256"]
+               and _digest(doc["shots"]) == _digest(versions.intervals(edit, film)),
+               "当前版本时段、成片或回执摘要不符")
+        final = state_io.short_master(root)
+        _check(final == (root / artifact if film["status"] == "approved" else None), "主片位置与版本清单不符")
+        # 原收据的审片页面按首次送审路径重建。复核当前页面时再将链接替换成清单登记的实际位置。
+        expected.update(artifact=artifact, review_sha256=hashlib.sha256(_review(edit, film).encode()).hexdigest(),
+                        version=film["version"], film_status=film["status"])
     for name in files:
+        if name == "review" and restore_page and film:
+            # 只有明确重建入口才能恢复已知的过期占位页。篡改、来源不明的页面仍保留并阻断。
+            page = _safe(root, paths[name])
+            if not page.exists() or page.read_text(encoding="utf-8") == versions.STALE:
+                continue
         _check(_hash(root, paths[name]) == expected[name + "_sha256"], "审片页、剪辑单或字幕发生变化")
     if not quick:
-        info = _inspect(root / paths["artifact"], edit)
-        _check(info == receipt["media"] and _hash(root, paths["artifact"]) == receipt["artifact_sha256"],
+        info = _inspect(root / artifact, edit)
+        _check(info == receipt["media"] and _hash(root, artifact) == receipt["artifact_sha256"],
                "成片信息与合成收据不符")
     _check(_hash(root, paths["receipt"]) == receipt_hash, "合成收据在核对时变化")
+    if restore_page and film:
+        versions.write_page(root, versions.REVIEW, _review(edit, film))
     return {**expected, "receipt_sha256": receipt_hash}
+
+
+def _render_version(root, data, edit, doc, media, apply):
+    key = edit["render_sha256"]
+    old = doc["film"] if doc else None
+    same = old and key == old["render_sha256"]
+    number = (old["version"] + int(not same)) if old else 1
+    paths = versions.paths(key, number)
+    if same:
+        result = verify(root, data, quick=not apply)
+        return {**result, "written": False, "reused": True, "inputs": media}
+    targets = {key: _safe(root, path) for key, path in paths.items()}
+    folder = targets["timeline"].parent
+    _check(not folder.exists() and not targets["artifact"].exists() and not targets["receipt"].exists(),
+           "版本已存在但未登记，拒绝覆盖")
+    files = _files(edit, paths)
+    if not apply:
+        return {**paths, "written": False, "backend": BACKEND, "render_sha256": key,
+                "edit": edit, "inputs": media, "version": number}
+    targets["artifact"].parent.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".commerce-") as temp:
+        staging = Path(temp)
+        for name in ("timeline", "layers"):
+            (staging / targets[name].name).write_bytes(files[name].encode("utf-8"))
+        _encode(root, edit, media, staging)
+        mp4 = staging / "out.mp4"
+        info = _inspect(mp4, edit)
+        sha = _hash(staging, mp4.name)
+        receipt = _receipt(edit, paths, files, sha, info)
+        _check(edit_list(root, data) == edit and doc == versions.manifest(root),
+               "渲染期间输入或当前版本发生变化，未发布成片")
+        for name in ("timeline", "layers", "receipt", "artifact"):
+            _check(not _safe(root, paths[name]).exists(), "同版输出已存在，拒绝覆盖")
+        folder.mkdir()
+        moved = []
+        try:
+            state_io.write_json(staging / "receipt.json", receipt)
+            for file, name in (("timeline.json", "timeline"), ("layers.ass", "layers"),
+                               ("receipt.json", "receipt"), ("out.mp4", "artifact")):
+                src = staging / file
+                project_files._move(src, targets[name])
+                moved.append((src, targets[name]))
+            film = {"version": number, "path": paths["artifact"], "sha256": sha, "status": "candidate",
+                    "render_sha256": key, "receipt": paths["receipt"], "receipt_sha256": _hash(root, paths["receipt"])}
+            versions.activate(root, doc, film, edit, files["review"], new=True)
+        except Exception:
+            for src, target in reversed(moved):
+                project_files._move(target, src)
+            folder.rmdir()
+            raise
+    return {**verify(root, data, quick=True), "written": True, "reused": False}
 
 
 @_public
@@ -658,6 +763,10 @@ def render(root: Path, data: dict, apply: bool = False) -> dict:
     root = root.resolve(strict=True)
     edit = edit_list(root, data)
     paths = _paths(edit["render_sha256"])
+    doc = versions.manifest(root)
+    if doc or (state_io.project_path(root, "studio.json").is_file() and state_io.commerce_project(root)
+               and not _safe(root, paths["receipt"]).exists()):
+        return _render_version(root, data, edit, doc, _measure(root, edit), apply)
     targets = {key: _safe(root, path) for key, path in paths.items()}
     files = _files(edit, paths)
     media = _measure(root, edit)

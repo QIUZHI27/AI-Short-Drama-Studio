@@ -49,6 +49,31 @@ class VideoReferenceTests(unittest.TestCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn("@刀疤", errors[0])
 
+    def test_live_footage_and_audio_without_images(self):
+        (self.assets / "顾寒.png").unlink()
+        self.assertEqual(check_refs.check({}, {}), ([], []))
+        self.assertTrue(check_refs.check({}, {"顾寒": {"稿": [1]}})[0])
+        source = self.root / "01_原始素材投放区/实拍视频/河岸.MP4"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        (self.assets / "环境音.wav").touch()
+        self.shot.update(shot_number=1, prompt_text="@河岸 转场，保留 @环境音 。")
+        self.save()
+        self.board.with_name("当前版本清单.json").write_text('{"title":"@仅机器字段"}', encoding="utf-8")
+        refs, lines, _ = check_refs.collect_refs([self.root])
+        self.assertEqual(set(refs), {"河岸", "环境音"})
+        assets = check_refs.collect_assets(self.assets, project=self.root)
+        self.assertEqual(check_refs.check(assets, refs, lines), ([], []))
+        self.assertFalse(check_refs.ASSET_EXTS.intersection({".mp4", ".wav"}))
+        self.board.with_name("当前版本清单.json").unlink()
+        self.board.with_name("_manifest.json").write_text(
+            '{"shots":[{"shot":"段01_v003","file":"段01_v003.mp4"}]}', encoding="utf-8")
+        index = impact_graph.build(self.root)
+        self.assertEqual(index["orphans"], [])
+        self.assertEqual(index["assets"]["@河岸"]["segments"], ["07_分镜/第1集/视频段/段01_v003.mp4"])
+        source.unlink()
+        self.assertEqual(impact_graph.build(self.root)["orphans"], ["@河岸"])
+
     def test_invalid_video_prompt_does_not_replace_previous_index(self):
         self.save()
         baseline = impact_graph.build(self.root)

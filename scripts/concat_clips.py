@@ -30,6 +30,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from . import versions, state_io
+else:
+    import versions
+    import state_io
+
 
 def parse_rate(s):
     """'30000/1001' → 29.97；保留两位，避免 29.97 与 29.970001 误判。"""
@@ -110,7 +116,7 @@ def concat(files, out: Path, keep_audio: bool):
             p = str(Path(f).resolve()).replace("\\", "/").replace("'", "'\\''")
             lines.append(f"file '{p}'")
         lst.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        cmd = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+        cmd = ["ffmpeg", "-n", "-v", "error", "-f", "concat", "-safe", "0",
                "-i", str(lst), "-c", "copy"]
         if not keep_audio:
             cmd.append("-an")
@@ -139,6 +145,10 @@ def default_out(d: Path):
     vs = d.parent if d.name == "裁切_5s" else d
     if vs.name == "视频段":
         ep = vs.parent
+        if state_io.shot_project(ep):
+            data = versions.read(ep)
+            version = (data or {}).get("version", 0) + 1
+            return ep / "成片" / f"当前送审版_v{version:03d}.mp4"
         if ep.name == "分镜":
             ep = ep.parent
         if re.match(r"^第\d+集$", ep.name):
@@ -222,12 +232,43 @@ def ledger_gate(d: Path):
     return adopted, ("；".join(blocked) if blocked else None)
 
 
+def selected_files(d, pattern, selected=()):
+    """在探测媒体之前核对送审依据。换版时按明确指定的生成回执预拼。"""
+    folder = d.parent
+    managed = d.name == "视频段" and state_io.shot_project(folder)
+    if d.name == "裁切_5s" and versions.exists(d.parent.parent):
+        raise ValueError("裁切结果须单独登记为新片段，不能替代已审片段")
+    if managed:
+        root, folder = managed
+        if state_io.commerce_project(root):
+            raise ValueError("带货请使用实际时间段和专用剪辑单合成")
+        if selected:
+            return versions.assembly_inputs(folder, selected)
+        if versions.exists(folder):
+            info = versions.inspect(folder)
+            if not info["segments"] or any(g for g in info["gaps"] if not g.startswith("整片 · ")):
+                raise ValueError("当前片段不可用，换版请用 --select 明确指定本次各段")
+            return info["segments"]
+    if selected:
+        raise ValueError("--select 只适用于已建档项目的 视频段 目录")
+    files = collect(d, pattern)
+    if not any((p / "_ledger.json").is_file() for p in (d, folder, folder.parent)):
+        numbers = [int(m[1]) for p in files if (m := re.fullmatch(r"段(\d+)(?:_v\d+)?", p.stem))]
+        if len(numbers) != len(set(numbers)):
+            raise ValueError("同一镜头有多个版本，请明确选择后再拼接")
+    return files
+
+
 def run(args):
     d = Path(args.dir)
     if not d.is_dir():
         print(f"目录不存在：{d}")
         return 2
-    files = collect(d, args.pattern)
+    try:
+        files = selected_files(d, args.pattern, getattr(args, "select", ()))
+    except (OSError, ValueError) as exc:
+        print(f"拒绝拼接：{exc}")
+        return 3
     if not files:
         print(f"目录内无匹配文件：{d} / {args.pattern}")
         return 2
@@ -244,7 +285,14 @@ def run(args):
     out = Path(args.out) if args.out else default_out(d)
 
     # adopted 门禁（2026-12-06）：有账本时只拼已采用的段；不满足则拒绝
-    adopted_names, gate_err = ledger_gate(d)
+    if out.exists() or out.is_symlink():
+        print("成片目标已存在，请指定未占用的新版本")
+        return 3
+    adopted_names, gate_err = ((None, None) if versions.exists(d.parent) or getattr(args, "select", ())
+                               else ledger_gate(d))
+    if gate_err and adopted_names is None:
+        print(gate_err)
+        return 3
     if adopted_names is not None:
         picked = [f for f in files if f.name in adopted_names]
         missing = [f.name for f in files if f.name not in adopted_names]
@@ -469,6 +517,7 @@ def main():
     ap = argparse.ArgumentParser(description="分镜段拼接成片（默认干跑）")
     ap.add_argument("dir", nargs="?")
     ap.add_argument("--pattern", default="*.mp4")
+    ap.add_argument("--select", action="append", help="按最新回执选择片段文件名，可重复，每镜一份")
     ap.add_argument("--out", default=None)
     ap.add_argument("--cuts-out", default=None, help="导出累积切点（逗号分隔秒）")
     ap.add_argument("--keep-audio", action="store_true", help="保留音轨（默认丢弃）")

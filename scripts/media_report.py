@@ -1,4 +1,5 @@
 """按内容指纹保存本地质检证据，回看片页仅引用本地原片。"""
+import hashlib
 import os
 import stat
 import tempfile
@@ -7,10 +8,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 if __package__:
-    from . import generation_trace, state_io
+    from . import generation_trace, history_index, state_io
     from . import studio_ui as ui
 else:
     import generation_trace
+    import history_index
     import state_io
     import studio_ui as ui
 
@@ -64,11 +66,69 @@ def save(root, report, tag):
     return (relative / "index.html").as_posix()
 
 
+def _at(report, path):
+    return {**report, "source": {**report["source"], "path": path}}
+
+
+def relocate(root, moves):
+    """在位置索引锁内重建受影响的播放页。校验旧模板，原报告及其指纹不变。"""
+    base = state_io.project_path(root, "_eval")
+    folder = base / "media"
+    for directory in (base, folder):
+        if not os.path.lexists(directory):
+            return
+        if not directory.is_dir() or directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+            raise ValueError("质检证据包目录不能使用链接")
+    changes = []
+    previous = history_index.entries(root)
+    for item in folder.iterdir():
+        tag = item.name
+        if not generation_trace.HEX.fullmatch(tag):
+            continue
+        report = load(root, tag)
+        if not isinstance(report, dict) or not isinstance(report.get("source"), dict):
+            raise ValueError("质检报告无有效来源")
+        source = report["source"]
+        digest = source.get("sha256")
+        old = source.get("path")
+        for row in previous:
+            if row["sha256"] == digest and old == row["source"]:
+                old = row["target"]
+        for src, dst, sha in moves:
+            # 索引写入失败后的反向调用，索引仍指向恢复目标。
+            if sha != digest or old not in (src, dst):
+                continue
+            if hashlib.sha256(generation_trace._canonical(report)).hexdigest() != tag:
+                raise ValueError("质检记录与指纹不符，停止移位")
+            path = generation_trace._file(item, "index.html")
+            depth = len(item.relative_to(root).parts)
+            before = _bound_page(_at(report, src), tag, depth=depth)
+            after = _bound_page(_at(report, dst), tag, depth=depth)
+            if path.stat().st_nlink != 1 or path.read_bytes() != before.encode("utf-8"):
+                raise ValueError("质检回看片页曾被修改，拒绝覆盖")
+            changes.append((path, before, after))
+            break
+    done = []
+    try:
+        for path, before, after in changes:
+            with state_io.atomic_writer(path) as out:
+                out.write(after)
+            done.append((path, before))
+    except Exception:
+        for path, before in reversed(done):
+            with state_io.atomic_writer(path) as out:
+                out.write(before)
+        raise
+
+
 def verify_page(root, tag, report):
     folder = _directory(root, tag)
     depth = len(folder.relative_to(Path(root).resolve(strict=True)).parts)
     path = generation_trace._file(folder, "index.html")
-    if path.stat().st_nlink != 1 or path.read_bytes() != _bound_page(report, tag, depth=depth).encode("utf-8"):
+    source = report["source"]
+    actual = history_index.resolve(root, source["path"], source["sha256"])
+    expected = _bound_page(_at(report, actual), tag, depth=depth).encode("utf-8")
+    if path.stat().st_nlink != 1 or path.read_bytes() != expected:
         raise ValueError("回看片页内容已变化或模板已更新，请核对本地副本")
 
 

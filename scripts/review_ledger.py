@@ -44,7 +44,8 @@ from pathlib import Path
 
 if __package__:
     from . import generation_trace, task_ledger
-    from .manifest import shot_unit
+    from . import state_io, versions
+    from .manifest import shot_unit, tracked_shot
     from .state_io import (
         append_jsonl,
         project_path,
@@ -58,7 +59,9 @@ if __package__:
 else:
     import generation_trace
     import task_ledger
-    from manifest import shot_unit
+    import state_io
+    import versions
+    from manifest import shot_unit, tracked_shot
     from state_io import (
         append_jsonl,
         project_path,
@@ -91,6 +94,10 @@ def _valid_event(ev):
             and all(ev.get(k) is None or isinstance(ev[k], str) for k in ("reviewer", "note"))):
         return False
     if "attempt" not in ev:
+        if "file_sha256" in ev and (not isinstance(ev.get("file"), str)
+                                     or not isinstance(ev["file_sha256"], str)
+                                     or not generation_trace.HEX.fullmatch(ev["file_sha256"])):
+            return False
         return not any(k in ev for k in ("input_sha256", "artifact_sha256", "symptoms",
                                          "checked", "usable_seconds"))
     if type(ev["attempt"]) is not int or ev["attempt"] < 1:
@@ -137,7 +144,7 @@ def matches(row, review):
 
 def artifact_matches(project, row):
     try:
-        return generation_trace.hash_file(project, row["artifact"]) == row["artifact_sha256"]
+        return generation_trace.hash_file(project, versions.artifact_path(project, row)) == row["artifact_sha256"]
     except (ValueError, OSError):
         return False
 
@@ -158,7 +165,8 @@ def _bind(project, ev, args):
     if bad or len(selected) != 1 or not selected[0]["trace"] or selected[0]["status"] != "success":
         raise ValueError("未找到唯一且可追踪的成功回执，请核对台账、集号/镜号和 --attempt")
     row = selected[0]
-    if ev["file"] and generation_trace.relative_path(ev["file"]) != row["artifact"]:
+    if ev["file"] and generation_trace.relative_path(ev["file"]) not in (
+            row["artifact"], versions.artifact_path(project, row)):
         raise ValueError("审片路径与本次生成回执不一致")
     if not artifact_matches(project, row):
         raise ValueError("成片缺失或内容已改变，不能沿用该次回执")
@@ -221,7 +229,12 @@ def cmd_mark(args):
         with write_lock(lp):
             _bind(project, ev, args)
             if "attempt" not in ev and ev["file"]:
-                ev["file_exists"] = (project / ev["file"]).exists()
+                ev["file"] = generation_trace.relative_path(ev["file"])
+                ev["file_exists"] = (project / ev["file"]).is_file()
+                if ev["file_exists"]:
+                    ev["file_sha256"] = generation_trace.hash_file(project, ev["file"])
+                elif ev["verdict"] == "pass":
+                    raise ValueError("文件不存在，不能登记通过")
             append_jsonl(lp, ev)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -230,6 +243,17 @@ def cmd_mark(args):
         print(f"审核记录写入失败，请先核对账本：{exc}", file=sys.stderr)
         return 4
 
+    # 记录已落盘。页面更新失败时只重建页面，不重复登记审片事件。
+    try:
+        if __package__:
+            from . import dual_review
+        else:
+            import dual_review
+        for folder in versions.units(project):
+            if folder.name == "04_分镜" or args.shot.startswith(folder.name + "/"):
+                dual_review.refresh_unit(folder)
+    except (ValueError, OSError, RecursionError) as exc:
+        print(f"审片已登记，双轨页需单独重建：{exc}", file=sys.stderr)
     print(f"已登记 {args.shot}  {args.verdict}")
     if args.file and not ev["file_exists"]:
         print(f"  注意：{args.file} 在项目目录下不存在，已按原文记录")
@@ -237,7 +261,7 @@ def cmd_mark(args):
     return 0
 
 
-def expected_shots(project: Path, tracked_files=(), tracked=(), *, _cache=None):
+def expected_shots(project: Path, tracked_files=(), tracked=(), *, _cache=None, _bindings=None):
     """从分镜目录推断应该审阅哪些镜。
 
     每集优先读 _manifest.json（生成清单，最权威）；没有则扫视频段目录。
@@ -273,20 +297,47 @@ def expected_shots(project: Path, tracked_files=(), tracked=(), *, _cache=None):
                     raise ValueError(f"审阅清单镜号缺失、无效或重复：{manifest}")
                 seen.add(str(sid))
                 unit = shot_unit(project, folder, str(sid), tracked)
-                shots.add(f"{unit}/{sid}")
+                name = f"{unit}/{tracked_shot(unit, str(sid), tracked)}"
+                shots.add(name)
+                if _bindings is not None and item.get("file"):
+                    _bindings[name] = (manifest.parent / item["file"]).relative_to(project).as_posix()
                 covered.add(folder)
     # 按集回退，避免一集有清单时漏掉其他集的视频。
     for f in clips:
         folder = f.parent.parent
         # 追踪回执已给出逻辑镜号。A-v1、A-v2 不能被按文件主名重复算作两镜。
         if folder not in covered and f not in tracked_files:
-            shots.add(f"{shot_unit(project, folder, f.stem, tracked)}/{f.stem}")
+            name = f"{shot_unit(project, folder, f.stem, tracked)}/{f.stem}"
+            shots.add(name)
+            if _bindings is not None:
+                _bindings[name] = f.relative_to(project).as_posix()
     return sorted(shots)
 
 
 def analyze(project: Path, *, verify_files=True):
     """返回应审镜头、当前审片、缺口和异常行数。"""
     return _analyze(project, task_ledger.snapshot(project), verify_files=verify_files)
+
+
+def _legacy_movies(project, state, latest):
+    """旧工程出现整片时也要审整片。没有清单的多候选不擅自选版。"""
+    for folder in [project / "04_分镜", *(project / "07_分镜").glob("第*集")]:
+        if not folder.is_dir() or versions.exists(folder):
+            continue
+        short = folder.name == "04_分镜"
+        units = {"短片", "本片", "04_分镜"} if short else {folder.name}
+        master = state_io.short_master(project) if short else None
+        movies = [p for p in (folder / "成片").glob("*") if p.suffix.lower() in versions.MEDIA]
+        ids = {sid for sid in (*state, *latest) if sid.endswith("/整片") and sid[:-3] in units}
+        if not movies and not master and not ids:
+            continue
+        sid = next(iter(ids)) if len(ids) == 1 else ("本片" if short else folder.name) + "/整片"
+        if len(ids) > 1 or len(movies) > 1:
+            yield sid, None
+        elif master and movies and generation_trace.sha256_file(master) != generation_trace.sha256_file(movies[0]):
+            yield sid, None
+        else:
+            yield sid, (master or (movies[0] if movies else None))
 
 
 def _analyze(project, tasks, *, verify_files, _cache=None):
@@ -308,23 +359,57 @@ def _analyze(project, tasks, *, verify_files, _cache=None):
     bad += tasks.bad_lines
     tracked = {k for k, r in latest.items() if r["trace"]}
     files = {project / path for path in tasks.artifacts}
-    expected = sorted(set(expected_shots(project, files, tasks.latest, _cache=_cache)) | tracked | reviewed)
+    movies = dict(_legacy_movies(project, state, latest))
+    bindings = {}
+    planned = expected_shots(project, files, tasks.latest, _cache=_cache, _bindings=bindings)
+    reviewed.update(sid for sid, ev in state.items() if ev.get("file")
+                    and Path(ev["file"]).parent.name == "视频段" and "attempt" not in ev)
+    expected = sorted(set(planned) | tracked | reviewed | set(movies))
     gaps = []
     for sid in expected:
         e = state.get(sid)
-        if e is None:
+        if sid in movies and (not movies[sid] or (e and e.get("file") != movies[sid].relative_to(project).as_posix())):
+            gaps.append({"shot": sid, "why": "整片缺失、存在多份候选或审核路径不符"})
+        elif e is None:
             gaps.append({"shot": sid, "why": "未审阅"})
         elif (sid in tracked or "attempt" in e) and not matches(latest.get(sid), e):
             gaps.append({"shot": sid, "why": "审片与最新生成回执不一致"})
         elif verify_files and sid in tracked and not artifact_matches(project, latest[sid]):
             gaps.append({"shot": sid, "why": "审阅后成片缺失或内容改变"})
+        elif sid not in tracked and sid not in movies and e.get("file") and bindings.get(sid) != e["file"]:
+            gaps.append({"shot": sid, "why": "审核路径与实际镜头不一致或片段缺失"})
+        elif sid not in tracked and e.get("verdict") == "pass":
+            try:
+                if not e.get("file_sha256") or generation_trace.hash_file(
+                        project, e["file"], _cache=_cache) != e["file_sha256"]:
+                    raise ValueError
+            except (ValueError, OSError):
+                gaps.append({"shot": sid, "why": "缺少有效的实物审核指纹，请指定 --file 重新审阅"})
         elif e.get("verdict") == "fail":
             gaps.append({"shot": sid, "why": "判定 fail 未复检",
                          "note": e.get("note", "")})
         elif e.get("verdict") == "provisional":
             gaps.append({"shot": sid, "why": "暂定，证据不足",
                          "note": e.get("note", "")})
+    if verify_files:
+        for folder in versions.units(project):
+            if not state_io.commerce_project(project):
+                _version_gaps(folder, tasks, gaps, _cache)
     return expected, state, gaps, bad
+
+
+def _version_gaps(folder, tasks, gaps, cache):
+    info = versions.inspect(folder, tasks=tasks, cache=cache, require_pass=True)
+    failures = []
+    for entry in info["history"]:
+        if not entry.get("reason"):
+            continue
+        sid = f"{entry['unit']}/{entry['shot']}"
+        if not any(item["shot"] == sid for item in gaps):
+            gap = {"shot": sid, "why": entry["reason"]}
+            gaps.append(gap)
+            failures.append(gap)
+    return failures
 
 
 def cmd_status(args):
@@ -333,6 +418,12 @@ def cmd_status(args):
         print(f"项目目录不存在：{project}", file=sys.stderr)
         return 2
     try:
+        if state_io.commerce_project(project):
+            result = gate(project)
+            print(f"带货时段审阅进度：{result['reviewed']}/{result['expected']}")
+            for item in result["findings"]:
+                print(item["msg"])
+            return 0
         expected, state, gaps, bad = analyze(project)
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
@@ -353,7 +444,10 @@ def cmd_status(args):
         if e is None:
             print(f"{sid:<24}{'—':<12}{'':<21}未审阅")
         else:
-            print(f"{sid:<24}{e.get('verdict', ''):<12}"
+            verdict = e.get("verdict", "")
+            if verdict == "pass" and any(g["shot"] == sid for g in gaps):
+                verdict = "已失效"
+            print(f"{sid:<24}{verdict:<12}"
                   f"{e.get('ts', ''):<21}{e.get('note', '')}")
     if gaps:
         print()
@@ -368,6 +462,13 @@ def cmd_status(args):
 
 def gate(project: Path, *, allow_empty=False):
     """按同一批任务对照审片和成片。只读，不独占写锁，也不沿用上次审核结果。"""
+    project = Path(project)
+    if state_io.commerce_project(project):
+        if __package__:
+            from . import commerce
+        else:
+            import commerce
+        return commerce.review_gate(project)
     review_before = file_revision(ledger_path(project))
     tasks = task_ledger.snapshot(project)
     hashes = {}
@@ -386,6 +487,12 @@ def gate(project: Path, *, allow_empty=False):
         fail("R02", f"{gap['shot']}：{gap['why']}", "实际审阅后使用 mark 登记，已追踪的镜头须带 --attempt N")
     if bad:
         fail("R03", f"账本有 {bad} 行损坏或冲突", "核对原始任务和审片记录后再验收")
+    for folder in versions.units(project):
+        try:
+            for gap in _version_gaps(folder, tasks, gaps, hashes):
+                fail("R05", f"{gap['shot']} · {gap['why']}", "核对当前版本清单、生成回执和审核记录")
+        except (ValueError, OSError, RecursionError) as exc:
+            fail("R05", f"{folder.name} · 版本无法核对，{exc}", "检查送审快照及文件位置")
     if not findings and tasks.latest:
         # 只核对一次最新产物。生成输入、文件摘要和清单继续由原检查器负责。
         result = generation_trace.verify(project, _snapshot=tasks, _cache=hashes)
@@ -396,7 +503,7 @@ def gate(project: Path, *, allow_empty=False):
             f["rule"] == "G08" for f in findings):
         fail("R04", "验收期间任务或审片账本发生变化，本次结果已失效", "等待登记结束后重新验收")
     failures = sum(f["level"] == "FAIL" for f in findings)
-    return {"ok": failures == 0, "expected": len(expected), "reviewed": len(expected) - len(gaps),
+    return {"ok": failures == 0, "expected": len(expected), "reviewed": max(0, len(expected) - len(gaps)),
             "bad_lines": bad, "findings": findings,
             "summary": {"total": len(findings), "fail": failures, "warn": len(findings) - failures}}
 

@@ -51,7 +51,8 @@ TIME_HEADER_RE = re.compile(
 DURATION_HEADER_RE = re.compile(r"(?:时长|秒数|actual)\s*(?:[（(]?\s*(?:s|秒)\s*[）)]?)?", re.IGNORECASE)
 HEAD_RE = re.compile(r"^#{1,6}\s*(.+)$", re.MULTILINE)
 BOARD_RE = re.compile(r"分镜|镜头切分|镜头表|镜头清单")
-EXAMPLE_RE = re.compile(r"示例|样例|举例|节拍|模板")
+EXAMPLE_RE = re.compile(r"示例|样例|举例|模板")
+BEAT_SECTION_RE = re.compile(r"(?:音乐|动作|声音|音效|镜内|鼓点)?节拍(?:表|说明|设计)?")
 
 
 def speaking_chars(text):
@@ -98,7 +99,9 @@ def storyboard_lines(text):
                 board_level = None
             if skip_level and level <= skip_level:
                 skip_level = None
-            if not skip_level and EXAMPLE_RE.search(line):
+            # 只跳过明确的节拍说明小节，作品标题里的“节拍”不能吞掉下级分镜。
+            if not skip_level and (EXAMPLE_RE.search(line)
+                                   or level > 1 and BEAT_SECTION_RE.fullmatch(head[1].strip())):
                 skip_level = level
             if not board_level and BOARD_RE.search(line):
                 board_level = level
@@ -207,7 +210,7 @@ def analyze(text, target=None):
         if first > 0.05:
             issues.append(f"第{line}行分镜从 {first:g}s 才开始：前 {HOOK_SECONDS:g}s 不能空着")
     elif not issues:
-        notes.append("未识别到分镜时间轴（写成 | 0-3s | ... | 形式才能检查节奏）")
+        issues.append("未识别到有效分镜时间轴，请在「分镜」小节写明起止时间，如 | 0-3s | 进门 |")
 
     spoken = section_text(text, "口播", "台词", "旁白")
     if not spoken.strip():

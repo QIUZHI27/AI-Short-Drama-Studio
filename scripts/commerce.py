@@ -6,7 +6,7 @@ import os
 import stat
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,6 +26,7 @@ LOG = META + "/approvals.jsonl"
 SCOPES = ("budget", "transfer", "product", "segments", "whole", "disclosure", "publish")
 STAGES = ("script", "generate", "render", "release", "auto")
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError)
+is_project = state_io.commerce_project
 
 
 def _media():
@@ -58,13 +59,19 @@ def _safe(root, name):
 
 
 @contextmanager
-def _lock(root):
+def _lock(root, *, playback=False):
     """任务登记持任务锁直至追加。审批和打包固定先取同一把任务锁，再取审批锁。"""
     tasks = _safe(root, script.project_file(root, "_tasks.jsonl"))
     _safe(root, tasks.with_name(f".{tasks.name}.lock").relative_to(root).as_posix())
     _safe(root, META + "/.approvals.jsonl.lock")
     with state_io.write_lock(tasks), state_io.write_lock(_safe(root, LOG)):
         _require(tasks == state_io.project_path(root, "_tasks.jsonl"), "账本位置已变化，请重新核对")
+        if not playback:
+            if __package__:
+                from . import project_archive
+            else:
+                import project_archive
+            project_archive.require_open(root)
         yield
 
 
@@ -303,8 +310,9 @@ def _render_data(root, data, out, money, audit):
 def _reports(root, data, verified):
     """只复核显式登记的质检报告，不在查看状态时启动推理。"""
     if __package__:
-        from . import media_qc
+        from . import history_index, media_qc
     else:
+        import history_index
         import media_qc
     refs = data["plan"].get("media_reports", {})
     _require(isinstance(refs, dict), "media_reports 须为镜号到报告指纹的映射")
@@ -318,6 +326,9 @@ def _reports(root, data, verified):
         source = report["source"]
         expected = data["assets"][bind["asset_id"]]["sha256"] if bind else verified["artifact_sha256"]
         _require(report["ok"] and expected == source["sha256"], f"{number} 质检未通过或来源不符")
+        if not bind and verified.get("page_version") == 3:
+            _require(history_index.resolve(root, source["path"], expected) == verified["artifact"],
+                     "整片质检报告未绑定本次送审或移交的成片")
         if generated:
             job = next(j for j in data["plan"]["generation_jobs"] if j["job_id"] == bind["job_id"])
             _require(source["unit"] == "本片" and source["shot"] == job["shot_number"], "质检报告绑错镜头")
@@ -367,7 +378,15 @@ def _release(root, data, out, latest, quick, preparing):
     ):
         _issue(out, "EC-disclosure", "需分别登记 disclosure.ad、ai 及核验依据 basis，生成内容须标明 AI")
     else:
-        _scope(out, latest, "disclosure", [identity, disclosure, data["packaging"]])
+        # 交付只移动实体，不改变审核对象。披露绑定同一合成收据，不绑定可变的物理位置。
+        subject = identity
+        if verified.get("page_version") == 3:
+            subject = {**identity, "artifact": verified["receipt_sha256"]}
+        _scope(out, latest, "disclosure", [subject, disclosure, data["packaging"]])
+    out["rejected"] = [scope for scope, token in out["scopes"].items()
+                       if latest.get(scope, {}).get("decision") == "reject" and latest[scope]["sha256"] == token]
+    if verified.get("film_status") == "rejected" and not out["rejected"]:
+        _issue(out, "EC-rejected", "当前成片仍为驳回版，须重新确认审核决定")
     # 内部交付从不自动获得对外发布授权，独立记录 publish 不改写旧包。
     approvals = {k: v for k, v in out["approvals"].items() if k != "publish"}
     control = [
@@ -421,7 +440,9 @@ def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
         _require(stage in STAGES, "未知带货阶段")
         data = _script(root, out, now or datetime.now(UTC), hashes)
         if stage == "auto":
-            if os.path.lexists(root / script.release_file(root)) or any((root / "04_分镜/成片").glob("*.mp4")):
+            if (os.path.lexists(root / script.release_file(root))
+                    or os.path.lexists(root / "04_分镜/当前版本清单.json")
+                    or any((root / "04_分镜/成片").glob("*.mp4"))):
                 stage = "release"
             elif state_io.project_path(root, "_tasks.jsonl").is_file():
                 stage = "generate"
@@ -439,6 +460,14 @@ def _evaluate(root, stage, *, quick=False, preparing=False, now=None):
                 _render_data(root, data, out, money, audit)
                 if stage == "release":
                     state_io.watch_file(_safe(root, script.release_file(root)), hashes)
+                    versions = _media().versions
+                    state_io.watch_file(_safe(root, versions.MANIFEST), hashes)
+                    doc = versions.manifest(root)
+                    if doc:
+                        film = doc["film"]
+                        paths = versions.paths(film["render_sha256"], film["version"])
+                        for name in {**paths, "artifact": film["path"]}.values():
+                            state_io.watch_file(_safe(root, name), hashes)
                     _release(root, data, out, latest, quick, preparing)
             changed = audit.changed()
         if changed:
@@ -464,6 +493,46 @@ def check(root, stage="script", *, quick=False, now=None):
         except ERRORS as exc:
             _issue(out, "EC-media", exc, file="04_分镜", fix="核对原件、主音轨和 FFmpeg 环境")
     return out
+
+
+def review_gate(project):
+    """直接核验实物、帧区间和人工决定，无独立片段的带货作品也不得空审通过。"""
+    info, _ = _evaluate(Path(project).resolve(), "release", preparing=True, quick=True)
+    count = info.get("shot_count", 0)
+    findings = info["findings"]
+    approved = {"product", "segments", "whole", "disclosure"} <= info["approvals"].keys()
+    if info["ok"] and not (count and approved and info.get("artifact_sha256") and info.get("receipt_sha256")):
+        _issue(info, "EC-review", "缺少当前成片、有效时段或审核依据")
+    failures = sum(item["level"] == "FAIL" for item in findings)
+    return {"ok": info["ok"], "expected": count, "reviewed": count if "segments" in info["approvals"] else 0,
+            "bad_lines": 0, "findings": findings, "mode": "commerce",
+            "summary": {"total": len(findings), "fail": failures, "warn": len(findings) - failures}}
+
+
+def refresh_history(root):
+    _media().versions.refresh_history(Path(root).resolve())
+
+
+def review_page(root, apply=False):
+    """原合成收据绑定时段页。通用双轨入口复用它，不按成片目录猜版本。"""
+    root = Path(root).resolve()
+    versions = _media().versions
+    if apply and os.path.lexists(root / versions.MANIFEST):
+        with _lock(root, playback=True):
+            refresh_history(root)
+            info, data = _evaluate(root, "render")
+            try:
+                _require(info["ok"], info["message"])
+                _media().verify(root, data, quick=True, restore_page=True)
+            except ERRORS:
+                # 不覆盖来源不明的网页；仅已知生成页能被替换为不可播放的缺口说明。
+                versions.write_page(root, versions.REVIEW, versions.STALE)
+    info = check(root, "release", quick=True)
+    ready = bool(info.get("artifact_sha256") and info.get("shot_count")
+                 and not info.get("rejected") and info.get("film_status") != "rejected")
+    out = root / info.get("review", versions.REVIEW)
+    return {"ready": ready, "segments": info["shot_count"] if ready else 0, "whole": int(ready),
+            "gaps": [] if ready else [info["message"]], "out": str(out)}
 
 
 def estimate(root, retry=0.10):
@@ -499,15 +568,15 @@ def review(root, scope, decision, by, reason, expect, apply=False):
         info = check(root, stage)
         if scope not in info["scopes"]:
             raise ValueError(info["message"] if not info["ok"] else "本项目无需该项授权")
-        return info["scopes"][scope]
+        return info["scopes"][scope], info
 
     if not apply:
-        return {"ok": True, "scope": scope, "dry_run": True, "sha256": subject()}
+        return {"ok": True, "scope": scope, "dry_run": True, "sha256": subject()[0]}
     for text in (by, reason):
         trace.check_text(text)
         _require(text.strip() and len(text) <= 500 and len(text.splitlines()) == 1, "请填真实审核人和单行依据")
     with _lock(root):
-        token = subject()
+        token, info = subject()
         _require(expect == token, "审核对象已变化或缺少 --expect-sha，请重新预览")
         _, previous = _read_approvals(root)
         record = {
@@ -521,6 +590,11 @@ def review(root, scope, decision, by, reason, expect, apply=False):
         }
         record["event_sha256"] = jobs.digest(record)
         state_io.append_jsonl(root / LOG, record)
+        if info.get("page_version") == 3 and scope in ("product", "segments", "whole", "disclosure"):
+            if decision == "reject":
+                _media().change_status(root, info, "rejected")
+            elif info["film_status"] == "rejected" and not (set(info["rejected"]) - {scope}):
+                _media().change_status(root, info, "candidate")
     return {"ok": True, "scope": scope, "dry_run": False, "decision": decision, "sha256": token}
 
 
@@ -548,6 +622,12 @@ def package(root, apply=False):
                 _require(trace._json(archive) == old, "历史归档冲突")
             else:
                 state_io.write_json(archive, old)
+        if out.get("page_version") == 3 and out["film_status"] != "approved":
+            _media().change_status(root, out, "approved")
+            current, _ = _evaluate(root, "release", preparing=True, quick=True)
+            _require(current["ok"] and out["approvals"] == current["approvals"]
+                     and out["artifact_sha256"] == current["artifact_sha256"], "交付时审核对象变化，未生成发布包")
+            body = current["package"]
         signed = {**body, "packaged_at": datetime.now(UTC).isoformat()}
         signed["release_sha256"] = jobs.digest(signed)
         state_io.write_json(target, signed)
@@ -559,14 +639,15 @@ def render(root, apply=False, *, edit_only=False):
     out, data = _evaluate(root, "render")
     if not out["ok"] or edit_only:
         return out
-    rendered = _media().render(root, data, apply=apply)
-    if apply:
-        current, _ = _evaluate(root, "render")
-        _require(
-            current["ok"] and current["render_sha256"] == data["render_sha256"],
-            "合成中输入变化，已保留历史版本，请核实后重新渲染",
-        )
-        rendered.update(_media().verify(root, data))
+    with _lock(root) if apply else nullcontext():
+        rendered = _media().render(root, data, apply=apply)
+        if apply:
+            current, _ = _evaluate(root, "render")
+            _require(
+                current["ok"] and current["render_sha256"] == data["render_sha256"],
+                "合成中输入变化，已保留历史版本，请核实后重新渲染",
+            )
+            rendered.update(_media().verify(root, data))
     return {**out, **rendered, "dry_run": not apply}
 
 

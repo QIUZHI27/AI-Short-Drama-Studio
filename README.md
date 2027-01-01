@@ -30,7 +30,7 @@
 
 ## 安装与试跑
 
-**本份源码为 v4.9.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
+**本份源码为 v4.10.0。** 可按下方步骤从源码安装，也可以从 [Releases](https://github.com/QIUZHI27/AI-Short-Drama-Studio/releases/latest) 下载 `ai-short-drama-studio-v*.zip`，解压后把技能文件夹放进宿主的技能目录。
 
 本版支持[重复登记保护、旧任务核销和定稿联合验收](references/generation-quality.md#登记与回看)。已有工程无需批量迁移。启用 `--request-id` 或 `settle` 前，请先升级共用这本账的所有客户端，旧版会忽略请求号或漏计核销费用。
 
@@ -69,6 +69,8 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 | 现在想做什么 | 可直接试的命令 | 会看到什么 |
 |---|---|---|
 | 找散落和重复的文件 | `python scripts/studio.py files "作品目录"` | 只读盘点，列出建议去向、相同内容、需人工核对的文件与阻断冲突 |
+| 核对版本与引用 | `python scripts/studio.py files "作品目录" --refs --json` | 核对实际播放文件、审核记录、分镜、任务及历史文件去向 |
+| 隔离历史片段 | `python scripts/studio.py archive "作品目录" --isolate "04_分镜/历史版本/片段/段01/v001.mp4"` | 预览位置与批次，保留历史回执 |
 | 暂停整部作品 | `python scripts/studio.py archive "作品目录" --project` | 预览原位封存，保留所有片段、成品、审片入口和原始回执 |
 | 隔离废弃样片 | `python scripts/studio.py archive "作品目录" --file "04_分镜/废弃/未采用.mp4"` | 预览单文件隔离，有引用时保留原位 |
 | 找回归档 | `python scripts/studio.py archive "作品目录" --list` | 看批次号，再按[封存与恢复](references/project-files.md#封存与恢复)逐批核验和恢复 |
@@ -84,7 +86,7 @@ python scripts/sync_entity.py "$HOME/.agents/skills/ai-short-drama-studio"
 ## 打开本地审片页
 
 1. **从看板定位问题。** 点“查看修复建议”，再点集号回到分集表。修好后选中并复制命令框中的复查命令，替换作品目录再运行。看板本身不执行命令。
-2. **核对整片和片段。** 新短片按[交付目录](references/short-video-studio.md#七发布台单条短视频的交付不止成片)归类。`05_最终成片/` 只留一份已验收的完整 MP4，工程候选在 `04_分镜/成片/`，发布资料在 `06_发布/`。短剧用 `python scripts/dual_review.py "作品目录/07_分镜" --all`，打开 `07_分镜/审核/双轨审核总入口.html`。普通短视频用 `python scripts/dual_review.py "作品目录/04_分镜"`，打开 `04_分镜/审核/双轨审核.html`。先看接缝，再按段号或文件名找片。每个文件都有临时清单，刷新即清空。[双轨审核说明](references/segment-review.md#五双轨审核重要)列出了各轨检查项。
+2. **核对整片和片段。** 普通片和短剧先用 [`versions.py submit` 明确送审版本](references/segment-review.md#三逐段审核流程)。审核入口只播本轮有效片段与整片，驳回和过期记录从历史对比页查看。终审通过后，普通短片用 `versions.py deliver`，带货用 `commerce.py package`，工程与播放入口引用同一份核准文件。 新短片按[交付目录](references/short-video-studio.md#七发布台单条短视频的交付不止成片)归类。`05_最终成片/` 只留一份已验收的完整 MP4，工程候选在 `04_分镜/成片/`，发布资料在 `06_发布/`。短剧用 `python scripts/dual_review.py "作品目录/07_分镜" --all`，打开 `07_分镜/审核/双轨审核总入口.html`。普通短视频用 `python scripts/dual_review.py "作品目录/04_分镜"`，打开 `04_分镜/审核/双轨审核.html`。先看接缝，再按段号或文件名找片。每个文件都有临时清单，刷新即清空。[双轨审核说明](references/segment-review.md#五双轨审核重要)列出了各轨检查项。
 3. **定位细节。** [实片复核](references/media-qc.md#本地回看与复核)按时间点回看，可切换观察框。[双片盲评](references/evaluation-workflow.md#双片盲评)支持同步拖动和单侧听音。[带货审片](references/commerce-media.md#环境和复核)可筛出含报价或主张的镜头，点时间段对照原件与证据。
 
 用支持对应视频编码的浏览器打开页面即可。审片页使用本机媒体，请保留页面与素材的相对位置。页面上的勾选、播放和偏好选择都不会写入正式审片记录。

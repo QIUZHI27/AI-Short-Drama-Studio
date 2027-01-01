@@ -6,11 +6,13 @@ import re
 from pathlib import Path
 
 if __package__:
-    from . import archive_history, generation_trace, project_files, state_io
+    from . import archive_history, generation_trace, history_index, project_files, project_references, state_io
 else:
     import archive_history
     import generation_trace
+    import history_index
     import project_files
+    import project_references
     import state_io
 
 
@@ -50,7 +52,7 @@ def _read(root, batch):
     record = state_io.strict_json(_receipt(root, batch).read_text(encoding="utf-8-sig"))
     if (not isinstance(record, dict) or record.get("checksum") != _checksum(record)
             or record.get("id") != batch or record.get("schema") != 1
-            or record.get("kind") not in ("project", "files") or record.get("state") not in STATES
+            or record.get("kind") not in ("project", "files", "isolate") or record.get("state") not in STATES
             or not isinstance(record.get("items"), list) or not record["items"]):
         raise ValueError(f"归档记录损坏或已修改：{batch}")
     return record
@@ -95,10 +97,87 @@ def _eligible(rel, names):
             or "废弃" in parts or rel.parts[0] == names["script"] and ext in {".txt", ".md"})
 
 
-def _sources(root, names, requested):
+def _unit(rel):
+    unit = Path(rel.parts[0])
+    if unit.name not in {"04_分镜", "07_分镜"}:
+        raise ValueError("隔离仅接受已退役的分镜或整片")
+    if unit.name == "07_分镜":
+        if len(rel.parts) < 3 or not project_files.EPISODE.fullmatch(rel.parts[1]):
+            raise ValueError("请明确指定所属集")
+        unit /= rel.parts[1]
+    if not (rel.is_relative_to(unit / "历史版本") or rel.parent in (unit / "视频段", unit / "成片")):
+        raise ValueError("请指定本集或本片的历史版本、视频段或成片文件")
+    return unit
+
+
+def _retired(root, names, rel, existing=None):
+    """只接受已登记的历史版本，或旧项目中有后续成功回执的同镜旧件。"""
+    if __package__:
+        from . import task_ledger, versions
+    else:
+        import task_ledger
+        import versions
+    unit = _unit(rel)
+    if rel.parts[0] != names["shots"] or rel.suffix.lower() not in versions.MEDIA:
+        raise ValueError("隔离位置或类型无效")
+    actual = generation_trace.hash_file(root, (existing or rel).as_posix())
+    data = versions.read(root / unit)
+    if data and data.get("mode") == "commerce":
+        if __package__:
+            from . import commerce_versions
+        else:
+            import commerce_versions
+        data = commerce_versions.manifest(root)
+    if data and any(Path(row["path"]) in (rel, existing) for row in [*data["shots"].values(), data["film"]]):
+        raise ValueError("当前版本不能隔离")
+    if rel.is_relative_to(unit / "历史版本"):
+        old = [row for row in (data or {}).get("history", []) if Path(row["path"]) == rel]
+        if len(old) != 1 or actual != old[0]["sha256"]:
+            raise ValueError("清单无此历史版本或摘要变化，拒绝隔离")
+        return
+    rows, bad = task_ledger.history(root)
+    candidates = [r for r in rows if r["status"] == "success" and Path(r["artifact"]) == rel
+                  and r["artifact_sha256"] == actual]
+    if bad or len(candidates) != 1:
+        raise ValueError("旧件须与唯一成功回执的原路径和摘要一致")
+    old = candidates[0]
+    latest = task_ledger.snapshot(root).latest
+    current = latest[old["unit"], old["shot"]]
+    if (current["status"] != "success" or current["attempt"] <= old["attempt"]
+            or any(Path(row["artifact"]) in (rel, existing) for row in latest.values())
+            or generation_trace.hash_file(root, versions.artifact_path(root, current)) != current["artifact_sha256"]):
+        raise ValueError("尚未核对到本镜后续成功的实际产物，不能登记为旧件")
+
+
+def _locate(root, names, requested):
+    """补登旧项目已发生的手工移动，拒绝原址仍在、跨集、重复登记及内容替换。"""
+    items, seen = [], set()
+    rows = history_index.entries(root)
+    for pair in requested:
+        src, sep, dst = pair.partition("=")
+        if not sep:
+            raise ValueError("请用 原路径=现路径 补录手动隔离位置")
+        before = Path(generation_trace.relative_path(src))
+        now = Path(generation_trace.relative_path(dst))
+        project_files._ordinary(root, root / before)
+        project_files._ordinary(root, root / now)
+        if (not now.is_relative_to(_unit(before) / "废弃") or os.path.lexists(root / before)
+                or before in seen or now in seen or not (root / now).is_file()
+                or (root / now).stat().st_nlink != 1):
+            raise ValueError("旧址须空缺，现址须为同一单元废弃区独立文件，且不能重复")
+        seen.update((before, now))
+        _retired(root, names, before, now)
+        item = _item(root, now)
+        if any(Path(row["source"]) == before and row["sha256"] == item["sha256"] for row in rows):
+            raise ValueError("此旧址已有移动记录，请核对历史位置索引")
+        items.append(dict(item, path=before.as_posix(), stored=now.as_posix()))
+    return items
+
+
+def _sources(root, names, requested, isolate=False):
     conflicts = []
     files = {}
-    for rel, meta in project_files._walk(root, conflicts, include_discarded=True):
+    for rel, meta in project_files._walk(root, conflicts, include_discarded=True, audit=isolate):
         if rel.name.casefold() in {"thumbs.db", "desktop.ini", ".ds_store"}:
             continue
         try:
@@ -110,6 +189,10 @@ def _sources(root, names, requested):
         raise ValueError("；".join(conflicts))
     if not requested:
         # 审片页和看板允许重建。JSON/JSONL 审核原始凭据及所有音视频仍参与核验。
+        index = history_index.location(root)
+        if index.exists():
+            history_index.entries(root)
+            files[index.relative_to(root)] = index.stat()
         return [rel for rel in files if ".studio" not in rel.parts and not (
             "审核" in rel.parts and rel.suffix.lower() in {".html", ".htm"})]
     # Windows 的 Path 比较不区分大小写。后续分类始终使用磁盘实际文件名。
@@ -118,6 +201,15 @@ def _sources(root, names, requested):
     paths = [actual.get(p, p) for p in paths]
     if len(set(paths)) != len(paths):
         raise ValueError("请勿重复指定同一文件")
+    if isolate:
+        for rel in paths:
+            if rel not in files or files[rel].st_nlink != 1:
+                raise ValueError(f"不可隔离：{rel}。须是独立的旧版本文件")
+            _retired(root, names, rel)
+        report = project_references.inspect(root, files, names, protect=set(paths))
+        if report["errors"]:
+            raise ValueError("隔离前请核对引用：" + "；".join(report["errors"][:5]))
+        return paths
     for rel in paths:
         if rel not in files or files[rel].st_nlink != 1 or not _eligible(rel, names):
             raise ValueError(f"不可归档：{rel}。仅限独立的废弃原料或草稿，保留片段、成片、审核及工作记录")
@@ -137,6 +229,15 @@ def _locations(root, record, item):
     rel = Path(generation_trace.relative_path(item["path"]))
     source = root / rel
     stored = _receipt(root, record["id"]).parent / "文件" / rel
+    if record["kind"] == "isolate":
+        unit = _unit(rel)
+        if "stored" in item:
+            stored = root / generation_trace.relative_path(item["stored"])
+            if not stored.is_relative_to(root / unit / "废弃"):
+                raise ValueError("手动隔离位置越出本单元废弃目录")
+        else:
+            base = unit / "历史版本" if rel.is_relative_to(unit / "历史版本") else unit
+            stored = root / unit / "废弃" / record["id"] / rel.relative_to(base)
     project_files._ordinary(root, source)
     project_files._ordinary(root, stored)
     return source, stored
@@ -171,8 +272,8 @@ def _verify(root, names, record, restoring):
     for item in record["items"]:
         source, stored = _locations(root, record, item)
         current = source
-        if record["kind"] == "files":
-            if not _eligible(source.relative_to(root), names):
+        if record["kind"] in ("files", "isolate"):
+            if record["kind"] == "files" and not _eligible(source.relative_to(root), names):
                 raise ValueError("归档清单指向受保护的位置")
             if record["state"] == "archived" or (
                     record["state"] in ("planned", "restoring") and stored.exists()):
@@ -181,7 +282,7 @@ def _verify(root, names, record, restoring):
                     if os.path.lexists(source):
                         errors.append(f"恢复位置已占用：{item['path']}")
                     moves.append((stored, source, item))
-        if not current.is_file() or (record["kind"] == "files" and current.stat().st_nlink != 1):
+        if not current.is_file() or (record["kind"] != "project" and current.stat().st_nlink != 1):
             errors.append(f"原件缺失或类型异常：{item['path']}")
         elif (_item(root, current.relative_to(root))["sha256"] != item["sha256"]
               and not (record["kind"] == "project" and current.name == "_review_ledger.jsonl"
@@ -192,12 +293,20 @@ def _verify(root, names, record, restoring):
     return moves
 
 
+def _refresh(root):
+    if __package__:
+        from . import dual_review
+    else:
+        import dual_review
+    dual_review.refresh_history(root)
+
+
 def _transfer(root, record, moves, restoring):
     path = _receipt(root, record["id"])
     if not restoring:
         path.parent.mkdir(parents=True, exist_ok=False)
     old = record.get("state", "rolled_back")
-    moved = []
+    moved, indexed = [], False
     _write(path, record, "restoring" if restoring else "planned")
     try:
         for src, dst, item in moves:
@@ -208,15 +317,28 @@ def _transfer(root, record, moves, restoring):
                 raise ValueError(f"文件变化或目标已占用：{item['path']}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             project_files._move(src, dst)
-            moved.append((dst, src))
+            moved.append((src, dst, item["sha256"]))
+        if moved:
+            action = "restore" if restoring else record["kind"]
+            history_index.record_moves(root, moved, batch=record["id"], action=action)
+            indexed = True
+            if record["kind"] == "isolate":
+                _refresh(root)
         _write(path, record, "restored" if restoring else "archived")
-    except (ValueError, OSError):
+    except Exception:
         # 目标独占。中断时保留原清单，--restore 能按每一件实际所在位置复原。
-        for src, dst in reversed(moved):
+        rollback = [(dst, src, sha) for src, dst, sha in reversed(moved)]
+        for src, dst, sha in rollback:
             project_files._ordinary(root, src)
             project_files._ordinary(root, dst)
+            if generation_trace.hash_file(root, src.relative_to(root).as_posix()) != sha:
+                raise ValueError("回退前文件摘要已变化，保留现场")
             project_files._move(src, dst)
+        if indexed:
+            history_index.record_moves(root, rollback, batch=record["id"], action="rollback")
         _write(path, record, old)
+        if indexed and record["kind"] == "isolate":
+            _refresh(root)
         raise
 
 
@@ -234,22 +356,43 @@ def _run(root, names, args):
         if restoring:
             if record["state"] not in {"archived", "planned", "restoring"}:
                 raise ValueError("本批已恢复或已回退，不重复执行")
-            if record["kind"] == "files":
+            if record["kind"] != "project":
                 require_open(root)
         moves = _verify(root, names, record, restoring)
     else:
-        if bool(args.project) == bool(args.file):
+        isolate = getattr(args, "isolate", None)
+        locate = getattr(args, "locate", None)
+        if sum(map(bool, (args.project, args.file, isolate, locate))) != 1:
             raise ValueError("请明确指定整项目或至少一个文件")
         require_open(root)
         for previous in records(root):
             if previous["state"] in {"planned", "restoring"}:
                 raise ValueError(f"上次操作中断，请先核对并恢复批次 {previous['id']}")
         generation_trace.check_text(args.reason)
-        paths = _sources(root, names, args.file)
+        if locate:
+            items = _locate(root, names, locate)
+            record = {"schema": 1, "id": archive_history.now_stamp(), "reason": args.reason,
+                      "kind": "isolate", "items": items}
+            if args.apply:
+                path = _receipt(root, record["id"])
+                path.parent.mkdir(parents=True, exist_ok=False)
+                _write(path, record, "planned")
+                try:
+                    history_index.record_moves(root, [(i["path"], i["stored"], i["sha256"]) for i in items],
+                                               batch=record["id"], action="locate")
+                except (ValueError, OSError):
+                    _write(path, record, "rolled_back")
+                    raise
+                _write(path, record, "archived")
+                _refresh(root)
+            record.setdefault("state", "preview")
+            return {**_summary(record), "verified": True, "restore": False, "in_place": False,
+                    "located": [{"from": i["path"], "to": i["stored"]} for i in items], "moves": []}
+        paths = _sources(root, names, args.file or isolate, bool(isolate))
         if not paths:
             raise ValueError("没有可归档的普通文件")
         record = {"schema": 1, "id": archive_history.now_stamp(),
-                  "reason": args.reason, "kind": "project" if args.project else "files",
+                  "reason": args.reason, "kind": "project" if args.project else "isolate" if isolate else "files",
                   "items": [_item(root, rel) for rel in paths]}
         moves = [] if args.project else [(*_locations(root, record, item), item) for item in record["items"]]
     if args.apply:
@@ -267,7 +410,8 @@ def run(root, names, args, check_tasks):
     for key in (args.verify, args.restore):
         if key is not None and not ID.fullmatch(key):
             raise ValueError("请指定有效批次编号，可用 --list 核对")
-    if args.project or args.file:
+    new_batch = args.project or args.file or getattr(args, "isolate", None) or getattr(args, "locate", None)
+    if new_batch:
         check_tasks()
     if args.apply:
         # 与新任务登记共用同一把锁，封存和提交不能交错。锁留在管理区或沿用旧账本位置。
@@ -275,7 +419,7 @@ def run(root, names, args, check_tasks):
         project_files._ordinary(root, ledger)
         project_files._ordinary(root, ledger.with_name("." + ledger.name + ".lock"))
         with state_io.write_lock(ledger):
-            if args.project or args.file:
+            if new_batch:
                 check_tasks()
             result = _run(root, names, args)
     else:
@@ -289,8 +433,11 @@ def describe(result):
                          for r in result["records"]) or "暂无归档记录"
     label = ("已恢复" if result["state"] == "restored" else "已归档") if result["applied"] else (
         "恢复预览，尚未执行" if result["restore"] else "校验通过" if result["verified"] else "归档预览，尚未执行")
+    if result.get("located"):
+        label = "已补录" if result["applied"] else "补录预览，尚未执行"
     lines = [f"{label} · {result['id']} · {result['count']} 件"]
     if result["in_place"]:
         lines.append("整项目原位保留，审核入口不变。封存清单不是媒体备份。")
+    lines.extend(f"补录位置（不移动原件） {m['from']} → {m['to']}" for m in result.get("located", []))
     lines.extend(f"{m['from']} → {m['to']}" for m in result["moves"])
     return "\n".join(lines)

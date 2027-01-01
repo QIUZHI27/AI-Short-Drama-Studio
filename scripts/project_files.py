@@ -10,10 +10,12 @@ from pathlib import Path
 from urllib.parse import unquote
 
 if __package__:
-    from . import state_io, studio_intake
+    from . import history_index, project_references, state_io, studio_intake
     from .archive_history import sha256_file
     from .check_refs import ASSET_EXTS
 else:
+    import history_index
+    import project_references
     import state_io
     import studio_intake
     from archive_history import sha256_file
@@ -35,15 +37,20 @@ def _link(p):
     return p.is_symlink() or getattr(p, "is_junction", lambda: False)()
 
 
-def _walk(root, conflicts, *, include_discarded=False):
+def _walk(root, conflicts, *, include_discarded=False, audit=False):
     """先剪枝再取文件属性。跳过历史、密钥及特殊文件，不进入其他作品。"""
     def fail(exc):
         raise exc
 
+    skip = set(SKIP)
+    if include_discarded or audit:
+        skip -= {"废弃", "历史版本"}
+    if audit:
+        skip -= {"history", "_pruned", "归档", ".cache", ".tmp", "历史", "备份", "_archive"}
     for path, dirs, files in os.walk(root, onerror=fail):
         folder = Path(path)
         management = folder.parent == root and folder.name in state_io.PROJECT_FOLDERS.values()
-        if folder != root and not management and (
+        if folder != root and not management and "history" not in folder.relative_to(root).parts and (
                 "studio.json" in files or set(dirs).intersection(state_io.PROJECT_FOLDERS.values())
                 or {"03_脚本", "04_分镜"}.issubset(dirs) or {"04_剧本", "07_分镜"}.issubset(dirs)):
             conflicts.append(f"嵌套作品未进入：{folder.relative_to(root).as_posix()}")
@@ -51,8 +58,7 @@ def _walk(root, conflicts, *, include_discarded=False):
             continue
         keep = []
         for name in sorted(dirs):
-            if ((name.casefold() in SKIP and not (include_discarded and name == "废弃"))
-                    or name.casefold().endswith("云端ai key")):
+            if name.casefold() in skip or name.casefold().endswith("云端ai key"):
                 continue
             d = folder / name
             if _link(d):
@@ -134,14 +140,14 @@ def _material_review(root, rel, kind, names, categories):
         if known:
             return f"{source.name}目录中放入了{media}文件{note}", target, True
         return f"素材未按用途分类，旧工程可保留原位，调整前请核对引用{note}", target, False
-    if (rel.name in {"_ledger.json", "_manifest.json", "_inputs.json"}
+    if (rel.name in {"_ledger.json", "_manifest.json", "_inputs.json", "当前版本清单.json"}
             and top not in (names["publish"], names.get("final"))):
         unit = Path(names["shots"])
         if kind == "drama":
             if len(rel.parts) < 3 or not EPISODE.fullmatch(rel.parts[1]):
                 return "分镜记录缺少集号，请先核对所属集及内部引用", unit, False
             unit /= rel.parts[1]
-        if rel.parent == unit:
+        if rel.parent == unit or (rel.name == "_manifest.json" and rel.parent == unit / "视频段"):
             return None
         return "分镜记录需与对应分镜同级，请核对旧工程引用", unit / rel.name, False
     if len(rel.parts) == 1 or top not in names.values():
@@ -218,7 +224,32 @@ def _protected(root, files, candidates, shots):
     return protected
 
 
-def inspect(root, form, names):
+def _role(rel, names):
+    parts = set(rel.parts[:-1])
+    if parts & {"history", "历史版本", "废弃", "历史", "备份", "_archive", "_pruned", "归档"}:
+        return "历史快照"
+    if parts & {".studio", ".tmp", "_eval", ".cache"}:
+        return "临时缓存"
+    if rel.parts[0] in (names.get("final"), names["publish"]):
+        return "交付件"
+    return "工作文件"
+
+
+def _duplicate(paths, names, sha, size):
+    roles = [_role(p, names) for p in paths]
+    if roles.count("工作文件") > 1 or roles.count("交付件") > 1:
+        kind = "疑似误重复"
+    elif "交付件" in roles and "工作文件" in roles:
+        kind = "交付副本"
+    elif "历史快照" in roles:
+        kind = "历史快照"
+    else:
+        kind = "临时缓存"
+    return {"sha256": sha, "size": size, "paths": [p.as_posix() for p in paths],
+            "roles": roles, "kind": kind}
+
+
+def inspect(root, form, names, *, refs=False):
     conflicts, review, moves, duplicates, misplaced = [], [], [], [], []
     files = dict(_walk(root, conflicts))
     by_size, assets, proposed = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -293,7 +324,7 @@ def inspect(root, form, names):
             same[digest(rel)].append(rel)
         for sha, paths in same.items():
             if len(paths) > 1:
-                duplicates.append({"sha256": sha, "size": size, "paths": [p.as_posix() for p in paths]})
+                duplicates.append(_duplicate(paths, names, sha, size))
 
     protected = _protected(root, files, [src for group in proposed.values() for src in group], Path(names["shots"]))
     for dst, sources in proposed.items():
@@ -311,7 +342,25 @@ def inspect(root, form, names):
         else:
             moves.append({"source": src.as_posix(), "target": dst.as_posix(), "sha256": digest(src),
                           "action": "archive" if exists else "move"})
-    return {"ok": not conflicts, "form": form, "scanned": len(files), "moves": moves, "review": review,
+    details = {}
+    if refs:
+        complete = dict(_walk(root, conflicts, audit=True))
+        audit = project_references.inspect(root, complete, names)
+        conflicts.extend(audit["errors"])
+        all_sizes = defaultdict(list)
+        for rel, meta in complete.items():
+            if meta.st_size and meta.st_nlink == 1 and rel.name not in RECORDS:
+                all_sizes[meta.st_size].append(rel)
+        inventory = []
+        for size, group in all_sizes.items():
+            if len(group) < 2:
+                continue
+            same = defaultdict(list)
+            for rel in group:
+                same[digest(rel)].append(rel)
+            inventory.extend(_duplicate(paths, names, sha, size) for sha, paths in same.items() if len(paths) > 1)
+        details.update(references=audit, duplicate_inventory=inventory)
+    return {**details, "ok": not conflicts, "form": form, "scanned": len(files), "moves": moves, "review": review,
             "misplaced": misplaced, "duplicates": duplicates, "conflicts": conflicts, "applied": False}
 
 
@@ -365,10 +414,12 @@ def organize(root, names, report):
             if sha256_file(dst) != sha:
                 raise ValueError(f"整理后校验失败：{dst}")
         state_io.write_json(receipt, dict(log, state="verified"))
+        history_index.record_moves(root, actions, batch=batch.name, action="organize")
     except (OSError, ValueError) as exc:
         for src, dst, sha in reversed(done):
             if not os.path.lexists(src) and dst.is_file() and sha256_file(dst) == sha:
                 _move(dst, src)
+        state_io.write_json(receipt, dict(log, state="rolled_back"))
         raise ValueError(f"整理中断，请按记录核对：{receipt}，{exc}") from exc
     report.update(applied=True, receipt=receipt.relative_to(root).as_posix())
 
@@ -379,8 +430,11 @@ def summary(report):
     for row in report["moves"]:
         action = "重复件移入历史，保留" if row["action"] == "archive" else "归类"
         result.append(f"[{action}] {row['source']} → {row['target']}")
-    for row in report["duplicates"]:
-        result.append("[内容相同] " + "、".join(row["paths"]))
+    for row in report.get("duplicate_inventory", report["duplicates"]):
+        result.append(f"[{row['kind']}] " + "、".join(row["paths"]))
+    if audit := report.get("references"):
+        result.append(f"引用检查 {audit['checked']} 处，历史定位 {len(audit['resolved'])} 处，"
+                      f"异常 {len(audit['errors'])} 处")
     for row in report["review"]:
         target = " → " + row["target"] if row["target"] else ""
         result.append(f"[待核对] {row['path']}{target}（{row['reason']}）")

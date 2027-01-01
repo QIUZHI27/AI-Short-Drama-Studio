@@ -113,7 +113,10 @@ class Intake(unittest.TestCase):
                     flags += ["--profile", "commerce"]
                 report = json.loads(self.call("prepare", *flags))
                 self.assertEqual(len(report["directories"]),
-                                 {"做短视频": 30, "做短剧": 57, "做带货视频": 32}[query])
+                                 {"做短视频": 34, "做短剧": 65, "做带货视频": 36}[query])
+                for base in (["04_分镜"] if form == "short" else ["07_分镜/第1集", "07_分镜/第2集"]):
+                    for path in ("历史版本/片段", "历史版本/整片", "审核/审核记录"):
+                        self.assertTrue((self.root / base / path).is_dir())
                 inputs = {Path(g["path"]).name: Path(g["path"]) for g in report["guide"]}
                 photo = inputs["商品原图" if "带货" in query else "角色"] / "主图.png"
                 misplaced = inputs["音频"] / "文件.png"
