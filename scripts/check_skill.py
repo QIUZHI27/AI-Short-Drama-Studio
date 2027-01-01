@@ -8,6 +8,7 @@
   python scripts/check_skill.py                  # 体检当前仓库（脚本所在目录的上级）
   python scripts/check_skill.py <技能目录>        # 体检指定技能目录
   python scripts/check_skill.py --json           # 机读输出 {ok, findings[], summary}
+  python scripts/check_skill.py --strict-k5      # 发版检查，K5 超限退出 1
   python scripts/check_skill.py --selftest       # 自检
 
 检查项（K 系列）：
@@ -16,7 +17,7 @@
      （name / description / license / allowed-tools / metadata / compatibility）
   K3 name 为 kebab-case、≤64 字符、无首尾连字符与连续连字符
   K4 description 非空、≤1024 字符、不含尖括号
-  K5 SKILL.md 正文行数 <500（超出只告警，不阻断）
+  K5 SKILL.md 全文含 front-matter 须少于 500 行（默认告警，--strict-k5 阻断）
   K6 references/ 下每个 .md 都被 SKILL.md 直接引用（一层深，无孤儿）
   K7 每个 >100 行的 reference 顶部有目录（TOC）
   K8 scripts/ 下每个 .py 都在 SKILL.md 索引表里出现
@@ -71,7 +72,13 @@ def strip_quotes(v):
     return v
 
 
-def check_skill(root):
+def k5_budget(text):
+    """返回全文行数与剩余可用行数，负数表示已超出预算。"""
+    lines = len(text.splitlines())
+    return lines, MAX_BODY_LINES - 1 - lines
+
+
+def check_skill(root, *, strict_k5=False):
     """返回 findings 列表。root 必须是技能目录。"""
     out = []
     skill_md = root / "SKILL.md"
@@ -115,11 +122,12 @@ def check_skill(root):
         if "<" in desc or ">" in desc:
             out.append(finding("FAIL", "K4", "description 含尖括号", "删除 < >"))
 
-    # K5 正文行数
-    body_lines = len(text.splitlines())
-    if body_lines >= MAX_BODY_LINES:
-        out.append(finding("WARN", "K5", f"SKILL.md {body_lines} 行 ≥ {MAX_BODY_LINES}",
-                           "拆分长节到 references/ 并留指针"))
+    # K5 按全文计数，含 front-matter 和空行。
+    body_lines, remaining = k5_budget(text)
+    if remaining < 0:
+        level = "FAIL" if strict_k5 else "WARN"
+        out.append(finding(level, "K5", f"SKILL.md {body_lines} 行 ≥ {MAX_BODY_LINES}",
+                           f"至少精简 {-remaining} 行，可拆分长节到 references/ 并留指针"))
 
     # K6 孤儿 reference
     ref_dir = root / "references"
@@ -189,8 +197,8 @@ def summarize(findings):
     return {"total": len(findings), "fail": len(fails), "warn": len(warns)}
 
 
-def run(root):
-    findings = check_skill(root)
+def run(root, *, strict_k5=False):
+    findings = check_skill(root, strict_k5=strict_k5)
     summary = summarize(findings)
     return {"root": str(root), "ok": summary["fail"] == 0, "findings": findings, "summary": summary}
 
@@ -295,6 +303,7 @@ def main():
     ap = argparse.ArgumentParser(description="技能自身体检（front-matter / 引用 / 索引 / 体量）")
     ap.add_argument("root", nargs="?", help="技能目录（默认取本脚本的上级目录）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
+    ap.add_argument("--strict-k5", action="store_true", help="发版前将 K5 篇幅超限视为错误")
     ap.add_argument("--selftest", action="store_true", help="自检")
     args = ap.parse_args()
 
@@ -306,7 +315,7 @@ def main():
         print(f"目录不存在：{root}")
         return 2
 
-    res = run(root)
+    res = run(root, strict_k5=args.strict_k5)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:

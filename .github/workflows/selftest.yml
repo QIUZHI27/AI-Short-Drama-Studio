@@ -3,6 +3,7 @@ name: selftest
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -29,6 +30,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Public skill checks including strict K5
+        run: python scripts/check_skill.py --strict-k5
       - name: Install deps
         run: pip install pillow numpy python-docx
       - name: Selftests (forty-six scripts)
@@ -42,8 +45,6 @@ jobs:
         run: python -m unittest discover -s tests
       - name: Prompt evaluation on annotated pairs
         run: python scripts/prompt_eval.py run examples/prompt-craft/eval-cases.json
-      - name: Skill self-check (front-matter / refs / index / TOC)
-        run: python scripts/check_skill.py
       - name: "Trigger eval (offline - description vs trigger table)"
         run: python scripts/run_trigger_eval.py
       - name: CLI contract (no-arg exit 2 / --json parseable on exit 0-1)

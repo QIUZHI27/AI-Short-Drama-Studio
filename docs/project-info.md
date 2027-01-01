@@ -51,6 +51,7 @@
 | 拼宫格 | `scripts/make_grid.py` | 拼图、4/6/9/25、Pillow、递归扫描 |
 | 作品文件管理 | `references/project-files.md`、`scripts/studio_intake.py`、`scripts/project_files.py`、`scripts/project_archive.py` | 空目录、素材投放、错投与查重、收件、整项目原位封存、废弃件隔离、校验恢复 |
 | 旧版归档 | `scripts/archive_old_docx.py` | 交付版本管理、_旧版归档、dry-run、selftest |
+| [发版前篇幅检查](release-k5.md) | `.github/release_k5.py`、`scripts/check_skill.py --strict-k5` | 公开版 CI、版本标签推送前预检、合并后 K5 余量 |
 | 实体同步 | `scripts/sync_entity.py` | 备份、差异扫描、md5 复核、dry-run、prune |
 | 双根核对 | `scripts/check_double_root.py` | 双根部署、硬链、samefile、补链、fix |
 | 接缝量化检测 | `scripts/check_seams.py` | 尾帧/首帧、SSIM、亮度差、色相差、饱和差、运动持续性、综合偏差、两种模式 |
